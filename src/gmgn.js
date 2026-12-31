@@ -85,6 +85,8 @@ export class Gmgn {
       // Never retry inside a cooldown: GMGN extends the ban each time.
       const reset = Number(json.reset_at || res.headers.get('x-ratelimit-reset')) || nowSec() + 30;
       this.limiter.block(reset * 1000 + 1000);
+      // What GMGN says about the limit, for the server log (no key or wallet data).
+      console.error(`429 ${path} weight=${weight} ${json.error ?? json.code} "${json.message ?? ''}" limit=${res.headers.get('x-ratelimit-limit')} remaining=${res.headers.get('x-ratelimit-remaining')} reset_in=${reset - nowSec()}s`);
       const retryInMs = Math.max(0, (reset - nowSec()) * 1000);
       const error = new Error(`Rate limited by GMGN, pausing ${Math.ceil(retryInMs / 1000)}s`);
       throw Object.assign(error, { retryInMs });
