@@ -200,9 +200,11 @@ function drawChart(rows, frame, supply, lines) {
   const taken = [y(last)];
   const free = (ly) => taken.every((t) => Math.abs(t - ly) > 10);
   label(y(last) + 3, value(last), 'var(--text)', { 'font-weight': 700 });
-  for (const [name, p, color] of near) {
+  let above = -Infinity; // where the line label higher up went, so two close levels stay readable
+  for (const [name, p, color] of [...near].sort((a, b) => b[1] - a[1])) {
     svg.append(shape('line', { x1: 0, x2: plot, y1: y(p), y2: y(p), stroke: color, 'stroke-width': 1, 'stroke-dasharray': '4 3' }));
-    svg.append(shape('text', { x: 2, y: y(p) - 3, fill: color }, `${name} ${value(p)}`));
+    above = y(p) - 3 < above + 12 ? Math.max(y(p) + 11, above + 12) : y(p) - 3;
+    svg.append(shape('text', { x: 2, y: above, fill: color, stroke: 'var(--bg)', 'stroke-width': 3, 'paint-order': 'stroke' }, `${name} ${value(p)}`));
   }
   for (const p of [high, low]) if (free(y(p))) { label(y(p) + 3, value(p), 'var(--mute)'); taken.push(y(p)); }
 
@@ -211,8 +213,10 @@ function drawChart(rows, frame, supply, lines) {
     '15m': { weekday: 'short', hour: 'numeric', minute: '2-digit' },
   };
   const when = (t) => new Date(t * 1000).toLocaleString([], styles[frame] ?? { month: 'short', day: 'numeric', hour: 'numeric' });
-  svg.append(shape('text', { x: Math.max(0, x(0) - slot / 2), y: 217, fill: 'var(--mute)' }, when(rows[0][0])));
-  svg.append(shape('text', { x: plot, y: 217, 'text-anchor': 'end', fill: 'var(--mute)' }, when(rows[rows.length - 1][0])));
+  const start = Math.max(0, x(0) - slot / 2), first = when(rows[0][0]), end = when(rows[rows.length - 1][0]);
+  const narrow = plot - start < 180; // a very young coin has no room for a date under each end
+  if (!narrow) svg.append(shape('text', { x: start, y: 217, fill: 'var(--mute)' }, first));
+  svg.append(shape('text', { x: plot, y: 217, 'text-anchor': 'end', fill: 'var(--mute)' }, narrow ? `${first} – ${end}` : end));
   return svg;
 }
 
