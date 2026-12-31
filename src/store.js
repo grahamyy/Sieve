@@ -30,7 +30,7 @@ export class Store {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
       }
-      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
+      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, supply: sig.supply, levels: sig.levels, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
       this.save();
       return false;
     }

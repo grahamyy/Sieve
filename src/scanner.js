@@ -4,15 +4,20 @@ import {
 } from './lanes.js';
 import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 
+// The time frames the on-screen chart offers, in seconds per candle.
+export const CHART_FRAMES = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 };
+const CHART_CANDLES = 96;
+
 // Keep only what is re-read from the cache, so memory (and hosting cost) stays low.
 const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_holding_at }) =>
   ({ address, sell_amount_percentage, tags, end_holding_at }));
 // How soon after a scan the refresh button will run another (protects the API budget).
 export const REFRESH_GAP = { smart: 10, fresh: 10, retrace: 60, outcomes: 30 };
 const priceOf = (info) => num(info?.price?.price);
+const supplyOf = (info) => first(num(info?.circulating_supply), num(info?.total_supply));
 const marketCapOf = (info) => {
   const price = priceOf(info);
-  const supply = first(num(info?.circulating_supply), num(info?.total_supply));
+  const supply = supplyOf(info);
   return price !== undefined && supply !== undefined ? price * supply : undefined;
 };
 
@@ -29,6 +34,7 @@ export class Scanner {
     this.inflight = {};
     this.refreshing = {};
     this.ranAt = {};
+    this.charts = new Map();
     this.sweeps = {
       smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
       wallets: this.sweepWallets, outcomes: this.sweepOutcomes,
@@ -63,6 +69,7 @@ export class Scanner {
       symbol: String(info.symbol || symbol || mint.slice(0, 4)).slice(0, 24),
       price: price ?? priceOf(info),
       marketCap: marketCapOf(info),
+      supply: supplyOf(info),
       score: score(strength, safety.metrics, this.config.safety),
       why,
       warnings: safety.warnings,
@@ -177,7 +184,7 @@ export class Scanner {
       await this.emit('retrace', got, {
         symbol: row.symbol,
         price: r.price,
-        extra: { volume24h: num(row.volume), highVolume },
+        extra: { volume24h: num(row.volume), highVolume, levels: { high: r.high, low: r.low, fib: r.levelPrice } },
         facts: { retrace: r.retrace, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume) },
         strength: 60 - Math.abs(r.retrace - cfg.level) * 300 - r.volumeVsPeak * 40,
         why: [
@@ -223,6 +230,26 @@ export class Scanner {
     this.store.save();
   }
 
+  // Candles for the on-screen chart as [time, open, high, low, close, usd volume].
+  // Shared for a few seconds so several viewers cost one request. Returns null if refused.
+  chart(mint, frame, mayFetch = () => true) {
+    const key = `${mint}|${frame}`;
+    const hit = this.charts.get(key);
+    if (hit && nowSec() - hit.at < 15) return hit.rows;
+    if (!mayFetch()) return null;
+    const now = nowSec();
+    const rows = this.api.candles(mint, frame, now - CHART_FRAMES[frame] * CHART_CANDLES, now, true)
+      .then((list) => list
+        .map((k) => [toSec(num(k.time)), num(k.open), num(k.high), num(k.low), num(k.close), num(k.amount) || 0])
+        .filter((k) => k.slice(0, 5).every((v) => v > 0))
+        .sort((a, b) => a[0] - b[0])
+        .slice(-CHART_CANDLES));
+    rows.catch(() => this.charts.delete(key));
+    this.charts.set(key, { at: now, rows });
+    if (this.charts.size > 100) this.charts.delete(this.charts.keys().next().value);
+    return rows;
+  }
+
   // "Why did / didn't it catch this coin?"
   async explain(mint) {
     const got = await this.inspect(mint, {}, { fresh: true });
@@ -232,6 +259,7 @@ export class Scanner {
       mint,
       symbol: String(info.symbol || '').slice(0, 24),
       marketCap: marketCapOf(info),
+      supply: supplyOf(info),
       volume24h: num(info.price?.volume_24h),
       safety,
       retrace,

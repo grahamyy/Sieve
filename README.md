@@ -51,9 +51,10 @@ Let it run a few days, then read the Results tab. Loosen or tighten one setting 
 
 ## Filters
 
-Tap **⚙ Filters** on any scan tab.
+Tap **⚙ Filters** on any scan tab. **Save filters** changes what gets scanned, listed and alerted.
+With `OPEN_ACCESS=true` anyone who has the web address can change them, so keep it to yourself
+(or set `APP_PASSWORD`). Very loose filters use more GMGN requests, so scans slow down.
 
-- **Apply on this phone** only hides coins on that device. It can narrow, never widen.
-- **Save for scanner and alerts** changes what gets caught and alerted for everyone. With
-  `OPEN_ACCESS=true` it needs the edit code printed in the server log at startup
-  (set `EDIT_CODE` to choose your own). Very loose rules use more GMGN requests, so scans slow down.
+## Charts
+
+**▸ Chart** on a coin opens candles for 5m, 15m, 1h or 4h, updated every 20 seconds while open.

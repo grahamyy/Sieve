@@ -1,11 +1,7 @@
-// The criteria you can change in the app.
-//
-// "Scanner rules" change what gets scanned and alerted, for everyone.
-// A "phone view" is one person's extra filter: it can only hide coins already caught.
-import { createHmac, timingSafeEqual } from 'node:crypto';
+// The criteria you can change in the app. They control what gets scanned, alerted and listed.
 
 // fact: the number stored on each alert that this field is tested against.
-// Fields without a fact only steer the scanner, so a phone view cannot use them.
+// Fields without a fact only steer the scanner.
 const field = (section, key, label, unit, min, max, fact, op) =>
   ({ id: `${section}.${key}`, section, key, label, unit, min, max, fact, op });
 
@@ -87,39 +83,16 @@ export function mergeRules(defaults, current, incoming) {
   return { changed, errors };
 }
 
-const stricter = (f, mine, rule) => (f.op === 'max' ? mine < rule : mine > rule);
 const holds = (f, x, limit) => (f.op === 'max' ? x <= limit : x >= limit);
 
-// Does a stored alert belong on screen? `changed` are your scanner rules, `view` one phone's filter.
-export function shows(signal, changed, view = {}) {
+// Does a stored alert still fit your filters? Alerts saved without a number stay.
+export function shows(signal, changed) {
   const facts = signal.facts ?? {};
   return FIELDS.every((f) => {
-    if (!f.fact || (f.section !== 'safety' && f.section !== signal.lane)) return true;
     const rule = changed[f.id];
-    const mine = view[f.id];
-    // A phone filter is strict: no number means not shown.
-    if (mine !== undefined && (rule === undefined || stricter(f, mine, rule))) {
-      return facts[f.fact] !== undefined && holds(f, facts[f.fact], mine);
-    }
-    // Scanner rules hide older alerts that no longer fit. Alerts without the number stay.
-    if (rule === undefined || facts[f.fact] === undefined) return true;
+    if (rule === undefined || !f.fact || (f.section !== 'safety' && f.section !== signal.lane)) return true;
+    if (facts[f.fact] === undefined) return true;
     if (f.key === 'minWallets' && facts.yours) return true; // your own wallet plus one other always counts
     return holds(f, facts[f.fact], rule);
   });
-}
-
-// ---- The code that protects scanner rules on an open page ----
-
-const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
-
-export function editCode(secret) {
-  const bytes = createHmac('sha256', secret).update('edit-code').digest().subarray(0, 8);
-  const code = [...bytes].map((b) => ALPHABET[b % ALPHABET.length]).join('');
-  return `${code.slice(0, 4)}-${code.slice(4)}`;
-}
-
-export function codeMatches(given, code) {
-  const norm = (s) => Buffer.from(String(s ?? '').toLowerCase().replace(/[^a-z0-9]/g, ''));
-  const a = norm(given), b = norm(code);
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }

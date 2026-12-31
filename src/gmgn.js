@@ -11,22 +11,35 @@ const CHAIN = 'sol';
 export class Limiter {
   constructor(rate = 4, capacity = 5) {
     Object.assign(this, { rate, capacity, tokens: capacity, last: Date.now(), blockedUntil: 0 });
-    this.tail = Promise.resolve();
+    this.urgent = [];
+    this.normal = [];
+    this.pumping = false;
   }
 
-  take(weight) {
-    const turn = this.tail.then(async () => {
-      for (;;) {
-        const now = Date.now();
-        if (now < this.blockedUntil) { await sleep(this.blockedUntil - now); continue; }
-        this.tokens = Math.min(this.capacity, this.tokens + ((now - this.last) / 1000) * this.rate);
-        this.last = now;
-        if (this.tokens >= weight) { this.tokens -= weight; return; }
-        await sleep(Math.ceil(((weight - this.tokens) / this.rate) * 1000));
-      }
+  // `urgent` means someone is waiting on screen: it goes ahead of background scans.
+  take(weight, urgent = false) {
+    return new Promise((resolve) => {
+      (urgent ? this.urgent : this.normal).push({ weight, resolve });
+      if (!this.pumping) this.pump();
     });
-    this.tail = turn.catch(() => {});
-    return turn;
+  }
+
+  async pump() {
+    this.pumping = true;
+    while (this.urgent.length || this.normal.length) {
+      const now = Date.now();
+      if (now < this.blockedUntil) { await sleep(this.blockedUntil - now); continue; }
+      this.tokens = Math.min(this.capacity, this.tokens + ((now - this.last) / 1000) * this.rate);
+      this.last = now;
+      const queue = this.urgent.length ? this.urgent : this.normal;
+      const { weight, resolve } = queue[0];
+      if (this.tokens >= weight) {
+        this.tokens -= weight;
+        queue.shift();
+        resolve();
+      } else await sleep(Math.ceil(((weight - this.tokens) / this.rate) * 1000));
+    }
+    this.pumping = false;
   }
 
   block(untilMs) {
@@ -62,8 +75,8 @@ export class Gmgn {
     }
   }
 
-  async send(method, path, { query = {}, body, weight = 1 } = {}) {
-    await this.limiter.take(weight);
+  async send(method, path, { query = {}, body, weight = 1, urgent = false } = {}) {
+    await this.limiter.take(weight, urgent);
     const url = new URL(path, this.host);
     for (const [k, v] of Object.entries(query)) {
       for (const item of [].concat(v)) url.searchParams.append(k, String(item));
@@ -121,11 +134,12 @@ export class Gmgn {
     return [...(d?.new_creation ?? []), ...(d?.pump ?? d?.near_completion ?? []), ...(d?.completed ?? [])];
   }
 
-  async candles(address, resolution, fromSec, toSec) {
+  async candles(address, resolution, fromSec, toSec, urgent = false) {
     // The API takes milliseconds here.
     const d = await this.request('GET', '/v1/market/token_kline', {
       query: { chain: CHAIN, address, resolution, from: fromSec * 1000, to: toSec * 1000 },
       weight: 2,
+      urgent,
     });
     return d?.list ?? [];
   }

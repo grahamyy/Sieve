@@ -1,5 +1,4 @@
 import { test } from 'node:test';
-import { editCode } from '../src/filters.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
@@ -103,6 +102,8 @@ test('opting in to no password opens the page but protects the topic and setting
   assert.equal((await visit(app.url, '/api/refresh', '{"lane":"nope"}')).status, 400);
   assert.equal((await visit(app.url, '/api/refresh', '{"lane":"toString"}')).status, 400);
   assert.equal((await visit(app.url, '/api/refresh', '{"lane":"fresh"}')).status, 200);
+  assert.equal((await visit(app.url, '/api/chart?mint=nope&tf=15m')).status, 400);
+  assert.equal((await visit(app.url, `/api/chart?mint=${'A'.repeat(43)}&tf=1m`)).status, 400);
   assert.equal((await visit(app.url, '/api/test-alert', '{}')).status, 200);
   assert.equal((await visit(app.url, '/api/test-alert', '{}')).status, 429);
 });
@@ -128,27 +129,22 @@ test('test alert reaches ntfy', async (t) => {
   assert.equal(got[0].title, 'Sieve test');
 });
 
-test('scanner rules need the edit code on an open page; phone filters do not', async (t) => {
+test('filters save without a code, are validated, and only accept JSON', async (t) => {
   const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
   t.after(app.stop);
   const rules = (body) => visit(app.url, '/api/rules', JSON.stringify(body));
-  const state = async (path = '/api/state') => JSON.parse((await visit(app.url, path)).text);
-  const values = { 'fresh.maxMarketCap': 200_000 };
+  const state = async () => JSON.parse((await visit(app.url, '/api/state')).text);
 
-  assert.equal((await rules({ values })).status, 403);
-  assert.equal((await rules({ values, code: 'aaaa-aaaa' })).status, 403);
-  assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
-
-  const code = editCode('test');
-  assert.equal((await rules({ values: { 'safety.maxTop10': 9 }, code })).status, 400);
-  assert.equal((await rules({ values, code })).status, 200);
+  assert.equal((await rules({ values: { 'safety.maxTop10': 9 } })).status, 400);
+  assert.equal((await rules({ values: { 'fresh.maxMarketCap': 200_000 } })).status, 200);
   const after = await state();
   assert.equal(after.filters.rules['fresh.maxMarketCap'], 200_000);
   assert.deepEqual(after.filters.changed, ['fresh.maxMarketCap']);
-  assert.ok(!JSON.stringify(after).includes(code), 'the code is never sent to the page');
-  assert.equal((await state(`/api/state?view=${encodeURIComponent('{"fresh.maxMarketCap":20000}')}`)).filters.rules['fresh.maxMarketCap'], 200_000);
-  assert.equal((await state('/api/state?view=nonsense')).open, true);
 
-  assert.equal((await rules({ reset: true, code })).status, 200);
+  // Another website cannot submit a form that changes them.
+  const form = await fetch(`${app.url}/api/rules`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{"reset":true}' });
+  assert.equal(form.status, 404);
+
+  assert.equal((await rules({ reset: true })).status, 200);
   assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
 });

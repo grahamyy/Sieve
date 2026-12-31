@@ -11,7 +11,7 @@ import { Store } from '../src/store.js';
 import { isMint } from '../src/util.js';
 import { Scanner } from '../src/scanner.js';
 import { startFake, fakeData, MINTS } from './fake-gmgn.js';
-import { FIELDS, applyRules, codeMatches, editCode, mergeRules, shows, valuesOf } from '../src/filters.js';
+import { FIELDS, applyRules, mergeRules, shows, valuesOf } from '../src/filters.js';
 import { createServer } from 'node:http';
 
 const q = (address) => new URLSearchParams({ address });
@@ -217,18 +217,15 @@ test('rules are validated, and going back to a default removes the change', () =
   assert.deepEqual(live, CONFIG);
 });
 
-test('a phone filter only narrows; scanner rules hide alerts that no longer fit', () => {
+test('changed filters hide alerts that no longer fit', () => {
   const coin = { lane: 'fresh', facts: { marketCap: 60_000, topHolder: 0.03, holders: 200 } };
-  assert.ok(shows(coin, {}, {}));
-  assert.ok(!shows(coin, {}, { 'fresh.maxMarketCap': 50_000 }));
-  assert.ok(!shows(coin, {}, { 'safety.maxSingleHolder': 0.02 }));
-  assert.ok(shows(coin, {}, { 'retrace.maxMarketCap': 50_000 }), 'another tab setting does not apply');
+  assert.ok(shows(coin, {}));
+  assert.ok(!shows(coin, { 'fresh.maxMarketCap': 50_000 }));
+  assert.ok(!shows(coin, { 'safety.maxSingleHolder': 0.02 }));
   assert.ok(!shows(coin, { 'fresh.minHolders': 300 }));
-  assert.ok(!shows(coin, { 'fresh.maxMarketCap': 50_000 }, { 'fresh.maxMarketCap': 90_000 }), 'a looser phone value changes nothing');
-  assert.ok(!shows(coin, {}, { 'fresh.minSwaps1h': 1 }), 'no number: a phone filter does not show it');
-  assert.ok(shows(coin, { 'fresh.minSwaps1h': 1 }), 'no number: older alerts survive a rule change');
-  const mine = { lane: 'smart', facts: { wallets: 2, yours: 1 } };
-  assert.ok(shows(mine, { 'smart.minWallets': 4 }), 'your own wallet plus one still counts');
+  assert.ok(shows(coin, { 'retrace.maxMarketCap': 50_000 }), 'another tab setting does not apply');
+  assert.ok(shows(coin, { 'fresh.minSwaps1h': 1 }), 'no number: older alerts survive a change');
+  assert.ok(shows({ lane: 'smart', facts: { wallets: 2, yours: 1 } }, { 'smart.minWallets': 4 }), 'your own wallet plus one still counts');
 });
 
 test('changed rules change what the scanner catches, and alerts carry their numbers', async (t) => {
@@ -252,17 +249,42 @@ test('changed rules change what the scanner catches, and alerts carry their numb
   await scanner.sweepSmart();
   await scanner.sweepRetrace();
   assert.ok(sent.length >= 3);
-  for (const s of sent) assert.ok(shows(s, {}, {}) && s.facts.topHolder !== undefined, s.lane);
+  for (const s of sent) assert.ok(shows(s, {}) && s.facts.topHolder !== undefined, s.lane);
   const fresh = sent.find((s) => s.lane === 'fresh');
   assert.equal(fresh.facts.holders, 310);
-  assert.ok(shows(fresh, {}, { 'fresh.minVolume1h': 40_000 }) && !shows(fresh, {}, { 'fresh.minVolume1h': 60_000 }));
+  assert.ok(shows(fresh, { 'fresh.minVolume1h': 40_000 }) && !shows(fresh, { 'fresh.minVolume1h': 60_000 }));
 });
 
-test('the edit code is stable, forgiving to type and specific to the key', () => {
-  const code = editCode('secret');
-  assert.match(code, /^[a-z2-9]{4}-[a-z2-9]{4}$/);
-  assert.equal(code, editCode('secret'));
-  assert.notEqual(code, editCode('other'));
-  assert.ok(codeMatches(code.toUpperCase().replace('-', ' '), code));
-  assert.ok(!codeMatches('', code) && !codeMatches(undefined, code) && !codeMatches('', ''));
+test('an on-screen request goes ahead of queued background scans', async () => {
+  const limiter = new Limiter(50, 5);
+  const order = [];
+  await limiter.take(5); // empty the bucket
+  const jobs = ['scan1', 'scan2'].map((n) => limiter.take(2).then(() => order.push(n)));
+  jobs.push(limiter.take(2, true).then(() => order.push('chart')));
+  await Promise.all(jobs);
+  assert.deepEqual(order, ['chart', 'scan1', 'scan2']);
+});
+
+test('chart candles are tidy, shared between viewers and can be refused', async (t) => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  t.after(() => { fake.server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const sent = [];
+  const scanner = new Scanner({
+    api: new Gmgn({ apiKey: 'k', host: fake.url, limiter: new Limiter(1000, 1000) }),
+    store: new Store(join(dir, 'state.json')), config: CONFIG, notify: async (s) => sent.push(s),
+  });
+  const rows = await scanner.chart(MINTS.retrace, '1h');
+  assert.equal(rows.length, 16);
+  assert.ok(rows.every((r) => r.length === 6 && r[0] < 1e11), 'times are in seconds');
+  assert.equal(await scanner.chart(MINTS.retrace, '1h'), rows);
+  assert.equal(scanner.chart(MINTS.retrace, '4h', () => false), null);
+  const asked = fake.seen.filter((r) => r.path === '/v1/market/token_kline');
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].query.get('resolution'), '1h');
+
+  await scanner.sweepRetrace();
+  const signal = sent.find((s) => s.symbol === 'SAMPLE-C');
+  assert.equal(signal.supply, 1_000_000_000);
+  assert.ok(signal.levels.high > signal.levels.fib && signal.levels.fib > signal.levels.low);
 });

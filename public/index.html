@@ -29,6 +29,11 @@
   .unit{width:26px;color:var(--mute);font-size:12px}
   .stack{display:flex;flex-direction:column;gap:8px;margin-top:10px}
   .stack button{min-height:44px}
+  .chart{margin-top:10px}
+  .frames{display:flex;gap:6px}
+  .frames button{flex:1;padding:8px 0;font-size:13px}
+  .chart svg{display:block;width:100%;height:auto;margin-top:8px;font-size:10px}
+  .chart .meta{margin-top:4px;font-size:12px}
   button:disabled{opacity:.6}
   nav button{flex:1;padding:9px 2px;font-size:13px}
   button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
@@ -102,21 +107,32 @@ const usd = (x) => x == null ? '?' : x >= 1e6 ? `$${(x / 1e6).toFixed(2)}M` : x 
 const pct = (x) => x == null ? '–' : `${(x * 100).toFixed(Math.abs(x) < 0.1 ? 1 : 0)}%`;
 const ago = (t) => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
 
-function links(mint) {
-  const copy = el('button', '', 'Copy address');
+function links(mint, first) {
+  const copy = el('button', '', 'Copy CA');
   copy.onclick = async () => {
     try { await navigator.clipboard.writeText(mint); copy.textContent = 'Copied'; }
     catch { prompt('Token address', mint); }
   };
   const link = (label, href) => { const a = el('a', '', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
-  return el('div', 'acts', copy,
+  return el('div', 'acts', first, copy,
     link('GMGN', `https://gmgn.ai/sol/token/${encodeURIComponent(mint)}`),
-    link('Chart', `https://dexscreener.com/solana/${encodeURIComponent(mint)}`));
+    link('Dex', `https://dexscreener.com/solana/${encodeURIComponent(mint)}`));
 }
 
+// Cards are built once and then updated, so an open chart stays open through refreshes.
+const cards = new Map();
 function card(s) {
+  const key = `${s.lane}:${s.mint}:${s.at}`;
+  let c = cards.get(key);
+  if (!c) {
+    const chart = makeChart(s.mint, s.lane);
+    const info = el('div', '');
+    c = { chart, info, root: el('div', 'card', info, links(s.mint, chart.toggle), chart.panel) };
+    cards.set(key, c);
+  }
   const change = s.entry > 0 ? s.lastPrice / s.entry - 1 : null;
-  return el('div', s.highVolume ? 'card hot' : 'card',
+  c.root.className = s.highVolume ? 'card hot' : 'card';
+  c.info.replaceChildren(...[
     el('div', 'top', el('span', 'sym', s.symbol), el('span', 'score', `${s.score}/100`)),
     s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
     el('div', 'meta', `${usd(s.marketCap)} · alerted ${ago(s.at)} · since alert `,
@@ -124,18 +140,155 @@ function card(s) {
     s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
     el('ul', '', ...s.why.map((w) => el('li', '', w))),
     ...(s.warnings || []).map((w) => el('div', 'warn', w)),
-    links(s.mint));
+  ].filter(Boolean));
+  c.chart.set(s.supply, [
+    s.levels?.fib > 0 ? ['.786', s.levels.fib, 'var(--warn)'] : null,
+    s.entry > 0 ? ['alert', s.entry, 'var(--mute)'] : null,
+  ].filter(Boolean));
+  return c.root;
+}
+
+// Moves only what changed. Detaching a card on every refresh could swallow a tap.
+function sync(parent, nodes) {
+  nodes.forEach((n, i) => { if (parent.childNodes[i] !== n) parent.insertBefore(n, parent.childNodes[i] ?? null); });
+  while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
+}
+const emptyNote = el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.');
+
+// ---- Charts ----
+
+const FRAMES = ['5m', '15m', '1h', '4h'];
+const openCharts = new Set();
+
+const SVG = 'http://www.w3.org/2000/svg';
+function shape(tag, attrs, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const price = (p) => p >= 1 ? p.toFixed(2) : p.toFixed(Math.min(12, 3 - Math.floor(Math.log10(p))));
+
+// Candles on top, volume underneath, values down the right-hand side.
+function drawChart(rows, frame, supply, lines) {
+  const W = 340, plot = 282, top = 8, bottom = 168, volTop = 176, volBottom = 204;
+  const value = (p) => supply > 0 ? usd(p * supply) : price(p);
+  let low = Math.min(...rows.map((r) => r[3])), high = Math.max(...rows.map((r) => r[2]));
+  // A level far off screen would squash the candles, so only nearby ones are drawn.
+  const reach = (high - low || high * 0.1) * 0.35;
+  const near = lines.filter(([, p]) => p >= low - reach && p <= high + reach);
+  low = Math.min(low, ...near.map((l) => l[1]));
+  high = Math.max(high, ...near.map((l) => l[1]));
+  const y = (p) => high === low ? (top + bottom) / 2 : bottom - ((p - low) / (high - low)) * (bottom - top);
+  const slot = plot / Math.max(rows.length, 40);
+  const x = (i) => plot - (rows.length - i - 0.5) * slot;
+  const most = Math.max(...rows.map((r) => r[5])) || 1;
+  const svg = shape('svg', { viewBox: `0 0 ${W} 220`, role: 'img', 'aria-label': `${frame} price chart` });
+  const label = (ly, text, color, extra = {}) =>
+    svg.append(shape('text', { x: W, y: ly, 'text-anchor': 'end', fill: color, ...extra }, text));
+
+  rows.forEach(([, o, h, l, c, v], i) => {
+    const color = c >= o ? 'var(--good)' : 'var(--bad)';
+    svg.append(
+      shape('line', { x1: x(i), x2: x(i), y1: y(h), y2: y(l), stroke: color, 'stroke-width': 1 }),
+      shape('rect', { x: x(i) - slot * 0.35, width: slot * 0.7, y: Math.min(y(o), y(c)), height: Math.max(1, Math.abs(y(o) - y(c))), fill: color }),
+      shape('rect', { x: x(i) - slot * 0.35, width: slot * 0.7, y: volBottom - (v / most) * (volBottom - volTop), height: (v / most) * (volBottom - volTop), fill: color, opacity: 0.45 }),
+    );
+  });
+
+  const last = rows[rows.length - 1][4];
+  const taken = [y(last)];
+  const free = (ly) => taken.every((t) => Math.abs(t - ly) > 10);
+  label(y(last) + 3, value(last), 'var(--text)', { 'font-weight': 700 });
+  for (const [name, p, color] of near) {
+    svg.append(shape('line', { x1: 0, x2: plot, y1: y(p), y2: y(p), stroke: color, 'stroke-width': 1, 'stroke-dasharray': '4 3' }));
+    svg.append(shape('text', { x: 2, y: y(p) - 3, fill: color }, `${name} ${value(p)}`));
+  }
+  for (const p of [high, low]) if (free(y(p))) { label(y(p) + 3, value(p), 'var(--mute)'); taken.push(y(p)); }
+
+  const styles = {
+    '5m': { hour: 'numeric', minute: '2-digit' },
+    '15m': { weekday: 'short', hour: 'numeric', minute: '2-digit' },
+  };
+  const when = (t) => new Date(t * 1000).toLocaleString([], styles[frame] ?? { month: 'short', day: 'numeric', hour: 'numeric' });
+  svg.append(shape('text', { x: Math.max(0, x(0) - slot / 2), y: 217, fill: 'var(--mute)' }, when(rows[0][0])));
+  svg.append(shape('text', { x: plot, y: 217, 'text-anchor': 'end', fill: 'var(--mute)' }, when(rows[rows.length - 1][0])));
+  return svg;
+}
+
+function makeChart(mint, lane) {
+  let frame, rows = null, problem = '', supply = 0, lines = [], open = false, loading = false, fetched = 0;
+  const toggle = el('button', '', '▸ Chart');
+  const holder = el('div', '');
+  const note = el('div', 'meta');
+  const buttons = FRAMES.map((f) => {
+    const b = el('button', '', f);
+    b.onclick = () => { frame = f; write('sieveTf', f); rows = null; problem = ''; draw(); load(); };
+    return b;
+  });
+  const panel = el('div', 'chart', el('div', 'frames', ...buttons), holder, note);
+  panel.hidden = true;
+  toggle.setAttribute('aria-expanded', 'false');
+
+  function draw() {
+    buttons.forEach((b, i) => b.setAttribute('aria-selected', FRAMES[i] === frame));
+    holder.replaceChildren(...(rows?.length ? [drawChart(rows, frame, supply, lines)] : []));
+    note.textContent = problem || (!rows ? 'Loading chart…'
+      : !rows.length ? 'No candles for this coin yet.'
+      : `${supply > 0 ? 'Market cap' : 'Price'} · ${frame} candles · updates while open`);
+  }
+
+  async function load() {
+    if (loading) return;
+    loading = true;
+    const asked = frame;
+    try {
+      const { candles } = await call(`/api/chart?mint=${mint}&tf=${asked}`);
+      if (asked === frame) { rows = candles; problem = ''; }
+    } catch (e) {
+      if (asked === frame) problem = e.message;
+    }
+    loading = false;
+    fetched = Date.now();
+    if (asked !== frame) return load(); // another time frame was tapped meanwhile
+    draw();
+  }
+
+  const chart = {
+    toggle,
+    panel,
+    set(nextSupply, nextLines) {
+      const same = nextSupply === supply && JSON.stringify(nextLines) === JSON.stringify(lines);
+      supply = nextSupply;
+      lines = nextLines;
+      if (open && !same) draw();
+    },
+    // Keeps an open chart current; a hidden one costs nothing.
+    tick() { if (panel.offsetParent !== null && Date.now() - fetched >= 20_000) load(); },
+  };
+  toggle.onclick = () => {
+    open = !open;
+    panel.hidden = !open;
+    toggle.textContent = open ? '▾ Chart' : '▸ Chart';
+    toggle.setAttribute('aria-expanded', String(open));
+    if (!open) return openCharts.delete(chart);
+    openCharts.add(chart);
+    frame ??= FRAMES.includes(read('sieveTf', '')) ? read('sieveTf', '') : lane === 'fresh' ? '5m' : '15m';
+    draw();
+    load();
+  };
+  return chart;
 }
 
 // The bar under the tabs belongs to whichever page is open.
 const LANE = { smart: 'smart', retrace: 'retrace', fresh: 'fresh', score: 'outcomes' };
-const busy = new Set(), note = {}, checked = new Map();
+const busy = new Set(), note = {}, checked = new Map(), checkCharts = new Map();
 let filtering = false; // is the filter panel open?
 
-// This phone's own filter. Storage can be unavailable, so it is never required.
+// Storage can be unavailable, so it is never required.
 const read = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-let view = read('sieveView', {});
+try { localStorage.removeItem('sieveView'); localStorage.removeItem('sieveCode'); } catch {} // left over from an older version
 
 const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', safety: 'Safety (all tabs)' };
 const UNITS = { pct: '%', usd: '$', min: 'min', x: 'x', fib: '', wallets: '', count: '' };
@@ -149,101 +302,60 @@ function closeFilters() { filtering = false; $('filters').replaceChildren(); ren
 function openFilters() {
   if (!state?.filters) return;
   filtering = true;
-  const page = tab, rules = state.filters.rules;
+  const page = tab, { rules, changed } = state.filters;
   const inputs = new Map();
   const msg = el('p', 'warn', '');
-  const code = el('input', '');
-  code.placeholder = 'Edit code (only to save for the scanner)';
-  code.autocapitalize = 'off';
-  code.autocomplete = 'off';
-  code.value = read('sieveCode', '');
 
   const cards = sectionsFor(page).map((section) => el('div', 'card', el('div', 'sym', SECTIONS[section]),
     ...fieldsFor(page).filter((f) => f.section === section).map((f) => {
-      const input = el('input', view[f.id] === undefined ? '' : 'edited');
+      const input = el('input', changed.includes(f.id) ? 'edited' : '');
       input.type = 'number';
       input.step = 'any';
       input.inputMode = 'decimal';
-      input.value = toShown(f, view[f.id] ?? rules[f.id]);
+      input.value = toShown(f, rules[f.id]);
       input.setAttribute('aria-label', f.label);
       inputs.set(f, input);
-      return el('label', 'field', el('span', '', f.fact ? f.label : `${f.label} (scanner only)`), input, el('span', 'unit', UNITS[f.unit]));
+      return el('label', 'field', el('span', '', f.label), input, el('span', 'unit', UNITS[f.unit]));
     })));
 
-  // What the form says, or null if a box is empty or not a number.
-  const typed = () => {
-    const out = new Map();
-    for (const [f, input] of inputs) {
-      const v = input.value.trim() === '' ? NaN : Number(input.value);
-      if (!Number.isFinite(v)) { msg.textContent = `${f.label}: enter a number`; return null; }
-      out.set(f, fromShown(f, v));
-    }
-    return out;
-  };
   const button = (label, cls, onclick) => { const b = el('button', cls, label); b.onclick = onclick; return b; };
 
-  const forPhone = button('Apply on this phone', 'primary', async () => {
-    const values = typed();
-    if (!values) return;
-    const cannot = [];
-    for (const [f, v] of values) {
-      delete view[f.id];
-      if (v === rules[f.id]) continue;
-      const narrower = f.fact && (f.op === 'max' ? v < rules[f.id] : v > rules[f.id]);
-      if (narrower) view[f.id] = v;
-      else cannot.push(f.label);
-    }
-    write('sieveView', view);
-    await refresh();
-    if (cannot.length) msg.textContent = `A phone filter can only narrow. Use "Save for scanner" for: ${cannot.join(', ')}.`;
-    else closeFilters();
-  });
-
-  const send = async (body, done) => {
+  const send = async (body) => {
     msg.textContent = 'Saving…';
-    try {
-      await call('/api/rules', { ...body, code: code.value });
-    } catch (e) { msg.textContent = e.message; return; }
-    write('sieveCode', code.value);
-    done();
-    write('sieveView', view);
+    try { await call('/api/rules', body); } catch (e) { msg.textContent = e.message; return; }
     closeFilters();
     note[page] = 'Saved. Rescanning…';
     await refresh();
-    if (LANE[page] && page !== 'score') await call('/api/refresh', { lane: LANE[page] }).catch(() => {});
+    if (page === 'check') for (const a of [...checked.keys()]) await checkCoin(a);
+    else await call('/api/refresh', { lane: LANE[page] }).catch(() => {});
     note[page] = '';
     await refresh();
   };
 
-  const forScanner = button('Save for scanner and alerts', '', () => {
-    const values = typed();
-    if (!values) return;
-    const changed = {};
-    for (const [f, v] of values) if (v !== rules[f.id]) changed[f.id] = v;
-    send({ values: changed }, () => { for (const f of inputs.keys()) delete view[f.id]; });
+  const save = button('Save filters', 'primary', () => {
+    const values = {};
+    for (const [f, input] of inputs) {
+      const v = input.value.trim() === '' ? NaN : Number(input.value);
+      if (!Number.isFinite(v)) { msg.textContent = `${f.label}: enter a number`; return; }
+      const next = fromShown(f, v);
+      if (next !== rules[f.id]) values[f.id] = next;
+    }
+    send({ values });
   });
 
-  $('filters').replaceChildren(...[
-    el('p', 'meta', '"This phone" only hides coins here. "Scanner" changes what gets caught and alerted, for everyone.'),
+  $('filters').replaceChildren(
+    el('p', 'meta', 'These control what gets scanned, listed and alerted.'),
     ...cards,
-    el('div', 'stack',
-      state.filters.needsCode ? code : null,
-      msg,
-      forPhone,
-      forScanner,
-      button('Clear this phone\'s filters', '', async () => { view = {}; write('sieveView', view); closeFilters(); await refresh(); }),
-      button('Restore original scanner rules', '', () => {
-        if (confirm('Put every scanner rule back to the original?')) send({ reset: true }, () => { view = {}; });
-      }),
-      button('Close', '', closeFilters)),
-  ]);
+    el('div', 'stack', msg, save,
+      button('Restore original filters', '', () => { if (confirm('Put every filter back to the original?')) send({ reset: true }); }),
+      button('Close', '', closeFilters)));
   render();
   scrollTo(0, 0);
 }
 
 function renderBar() {
   const st = state?.status?.[LANE[tab]];
-  const own = state?.filters ? fieldsFor(tab).filter((f) => view[f.id] !== undefined).length : 0;
+  const own = state?.filters ? fieldsFor(tab).filter((f) => state.filters.changed.includes(f.id)).length : 0;
   $('openFilters').textContent = own ? `⚙ Filters (${own})` : '⚙ Filters';
   $('openFilters').hidden = tab === 'score';
   $('refresh').disabled = busy.has(tab);
@@ -279,12 +391,7 @@ function render() {
     // Alerts from the last 6 hours come first; high volume leads within each group.
     const rank = (s) => (Date.now() / 1000 - s.lastSeen < 21600 ? 0 : 2) + (s.highVolume ? 0 : 1);
     const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => rank(a) - rank(b));
-    const hidden = state.hidden?.[tab];
-    $('list').replaceChildren(...[
-      hidden ? el('div', 'meta', `${hidden} hidden by this phone's filters`) : null,
-      ...(rows.length ? rows.map(card)
-        : [el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.')]),
-    ].filter(Boolean));
+    sync($('list'), rows.length ? rows.map(card) : [emptyNote]);
   }
   if (tab === 'score') {
     const on = [state.alerts.ntfy && 'ntfy', state.alerts.telegram && 'Telegram'].filter(Boolean);
@@ -316,8 +423,7 @@ async function call(path, body) {
 
 async function refresh() {
   try {
-    const own = Object.keys(view).length ? `?view=${encodeURIComponent(JSON.stringify(view))}` : '';
-    state = await call(`/api/state${own}`);
+    state = await call('/api/state');
     offline = false;
   } catch { offline = true; }
   const st = state?.status || {};
@@ -334,11 +440,10 @@ async function checkCoin(address) {
   // Checking a coin again updates its card instead of adding another.
   let box = checked.get(address);
   if (!box) {
-    box = el('div', 'card');
+    box = el('div', 'card', el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
     checked.set(address, box);
     $('results').prepend(box);
-  }
-  box.replaceChildren(el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
+  } // a re-check keeps the old result (and its open chart) on screen until the new one arrives
   try {
     const r = await call('/api/check', { address });
     const v = r.safety.verdict;
@@ -347,6 +452,9 @@ async function checkCoin(address) {
       ['Same-funder cluster', m.cluster], ['Block-zero buys', m.blockZero], ['Fresh wallets', m.freshRate]]
       .map(([k, x]) => el('tr', '', el('td', '', k), el('td', '', x == null ? 'no data' : pct(x))));
     const rt = r.retrace;
+    if (!checkCharts.has(address)) checkCharts.set(address, makeChart(address, 'check'));
+    const chart = checkCharts.get(address);
+    chart.set(r.supply, rt?.levelPrice > 0 ? [['.786', rt.levelPrice, 'var(--warn)']] : []);
     box.replaceChildren(...[
       el('div', 'top', el('span', 'sym', r.symbol || address.slice(0, 6)),
         el('span', v === 'pass' ? 'good' : v === 'reject' ? 'bad' : 'warn', v === 'pass' ? 'PASSES' : v === 'reject' ? 'REJECTED' : 'UNVERIFIED')),
@@ -358,7 +466,7 @@ async function checkCoin(address) {
       ...r.safety.warnings.map((w) => el('div', 'warn', w)),
       el('table', '', ...rows),
       rt ? el('p', '', `Retrace ${rt.retrace.toFixed(3)} after a ${rt.multiple.toFixed(1)}x run. Volume ${pct(rt.volumeVsPeak)} of peak. ${rt.ok ? 'In the zone.' : 'Not a setup right now.'}`) : el('p', 'meta', 'Not enough price history for a retrace.'),
-      links(address)].filter(Boolean));
+      links(address, chart.toggle), chart.panel].filter(Boolean));
   } catch (e) {
     box.replaceChildren(el('div', 'bad', e.message));
   }
@@ -414,6 +522,7 @@ render();
 refresh();
 // Stop polling while the app is in the background, catch up when it returns.
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+setInterval(() => { if (!document.hidden) for (const chart of openCharts) chart.tick(); }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 </script>
 </body>
