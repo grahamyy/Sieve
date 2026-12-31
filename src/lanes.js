@@ -23,7 +23,8 @@ export function tradeKey(t) {
   return `${t.transaction_hash || t.tx_hash}:${t.maker}:${t.base_address}:${t.side}`;
 }
 
-export function smartSignals(trades, cfg, now, mine = new Set()) {
+// `funnel`, if given, counts where wallet positions drop out.
+export function smartSignals(trades, cfg, now, mine = new Set(), funnel = {}) {
   const since = now - cfg.windowMin * 60;
   const byMint = new Map();
   for (const t of trades) {
@@ -32,6 +33,7 @@ export function smartSignals(trades, cfg, now, mine = new Set()) {
     byMint.get(t.base_address).push(t);
   }
 
+  Object.assign(funnel, { coins: byMint.size, buys: 0, tooSmall: 0, sold: 0, justBought: 0 });
   const out = [];
   for (const [mint, list] of byMint) {
     list.sort((a, b) => a.timestamp - b.timestamp);
@@ -48,9 +50,11 @@ export function smartSignals(trades, cfg, now, mine = new Set()) {
       }
     }
     const holding = [...wallets.values()].filter((w) => {
-      if (w.usd < cfg.minBuyUsd || w.soldUnknown) return false;
-      if (w.sold > 0 && (!w.bought || 1 - w.sold / w.bought < cfg.minHoldFraction)) return false;
-      return now - w.firstBuy >= cfg.minHeldMin * 60;
+      funnel.buys += 1;
+      if (w.usd < cfg.minBuyUsd) { funnel.tooSmall += 1; return false; }
+      if (w.soldUnknown || (w.sold > 0 && (!w.bought || 1 - w.sold / w.bought < cfg.minHoldFraction))) { funnel.sold += 1; return false; }
+      if (now - w.firstBuy < cfg.minHeldMin * 60) { funnel.justBought += 1; return false; }
+      return true;
     });
     // One of your own wallets plus one other counts even if minWallets is higher.
     const yours = holding.filter((w) => mine.has(w.maker)).length;

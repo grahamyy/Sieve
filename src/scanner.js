@@ -221,7 +221,8 @@ export class Scanner {
     this.keep((await this.api.smartTrades()).map(slimTrade));
     const now = nowSec();
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
-    const signals = smartSignals([...this.trades.values()], this.config.smart, now, mine);
+    const funnel = {};
+    const signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
     this.retire(signals, now);
     const due = signals
       .map((s) => ({ s, rank: this.smartRank(s, now) }))
@@ -231,7 +232,7 @@ export class Scanner {
       .map((d) => d.s);
     await this.forEachCoin(due, (s) => this.checkSmart(s));
     const waiting = signals.filter((s) => !this.smartChecked.has(s.mint)).length;
-    return { trades: this.trades.size, candidates: signals.length, waiting };
+    return { trades: this.trades.size, ...funnel, candidates: signals.length, waiting };
   }
 
   // The live feed only reaches back minutes. Each coin's holder list says when its smart
@@ -242,13 +243,27 @@ export class Scanner {
     const due = rows.filter((r) => isMint(r.address) && num(r.smart_degen_count) >= cfg.minWallets
       && !(num(r.market_cap) > cfg.maxMarketCap) && !obviousReject(r, this.config.safety)
       && nowSec() - (this.backfilled.get(r.address) ?? 0) >= BACKFILL_AGAIN);
-    let positions = 0;
+    const seen = { rows: 0, inWindow: 0, stillHolding: 0 };
     await this.forEachCoin(due, async (r) => {
       const holders = await this.api.holders(r.address, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
       this.backfilled.set(r.address, nowSec());
-      positions += this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec())).length;
+      if (holders.length && !this.sampled) {
+        // The shape of one holder row, so a changed field name shows up in the logs.
+        this.sampled = true;
+        const h = holders[0];
+        const used = ['start_holding_at', 'end_holding_at', 'buy_volume_cur', 'buy_amount_cur', 'sell_amount_percentage', 'addr_type'];
+        console.log(`[backfill] sample ${JSON.stringify(Object.fromEntries(used.map((k) => [k, h[k] ?? null])))} fields=${Object.keys(h).join(',')}`);
+      }
+      for (const h of holders) {
+        seen.rows += 1;
+        if (!(toSec(num(h.start_holding_at)) >= nowSec() - cfg.windowMin * 60)) continue;
+        seen.inWindow += 1;
+        if (!h.end_holding_at && !(num(h.sell_amount_percentage) > 1 - cfg.minHoldFraction)) seen.stillHolding += 1;
+      }
+      this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec()));
     });
-    return { listed: rows.length, checked: due.length, positions };
+    console.log(`[backfill] ${due.length} of ${rows.length} coins read ${JSON.stringify(seen)}`);
+    return { listed: rows.length, checked: due.length, ...seen };
   }
 
   async sweepWallets() {
