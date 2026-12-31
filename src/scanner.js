@@ -218,7 +218,13 @@ export class Scanner {
   }
 
   async sweepSmart() {
-    this.keep((await this.api.smartTrades()).map(slimTrade));
+    const feed = await this.api.smartTrades();
+    if (feed.length && !this.sampledTrade) {
+      this.sampledTrade = true;
+      const used = ['side', 'amount_usd', 'cost_usd', 'token_amount', 'base_amount', 'timestamp'];
+      console.log(`[smart] sample ${JSON.stringify(Object.fromEntries(used.map((k) => [k, feed[0][k] ?? null])))} fields=${Object.keys(feed[0]).join(',')}`);
+    }
+    this.keep(feed.map(slimTrade));
     const now = nowSec();
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
     const funnel = {};
@@ -263,6 +269,12 @@ export class Scanner {
       this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec()));
     });
     console.log(`[backfill] ${due.length} of ${rows.length} coins read ${JSON.stringify(seen)}`);
+    // How many coins each looser setting would put up for checking.
+    const count = (change) => smartSignals([...this.trades.values()], { ...cfg, ...change }, nowSec()).length;
+    console.log(`[backfill] coins to check ${JSON.stringify({
+      asSet: count({}), anyBuySize: count({ minBuyUsd: 0 }), halfSold: count({ minHoldFraction: 0.5 }),
+      both: count({ minBuyUsd: 0, minHoldFraction: 0.5 }),
+    })}`);
     return { listed: rows.length, checked: due.length, ...seen };
   }
 
