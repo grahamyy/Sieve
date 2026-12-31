@@ -55,7 +55,7 @@ export class Scanner {
     return result;
   }
 
-  async emit(lane, got, { strength, why, symbol, price, extra = {} }) {
+  async emit(lane, got, { strength, why, symbol, price, facts = {}, extra = {} }) {
     const { info, safety, mint } = got;
     if (safety.verdict !== 'pass') return;
     const sig = {
@@ -66,6 +66,7 @@ export class Scanner {
       score: score(strength, safety.metrics, this.config.safety),
       why,
       warnings: safety.warnings,
+      facts: { ...safety.metrics, marketCap: marketCapOf(info), ...facts },
       ...extra,
     };
     if (this.store.addSignal(sig, nowSec())) await this.notify(sig);
@@ -108,6 +109,7 @@ export class Scanner {
       const minutes = Math.round((nowSec() - s.lastBuy) / 60);
       await this.emit('smart', got, {
         symbol: s.symbol,
+        facts: { wallets: still.length, yours: s.yours, smallestBuy: Math.min(...still.map((w) => w.usd)) },
         strength: 20 + still.length * 8 + s.yours * 10,
         why: [
           `${still.length} smart wallets bought and are still holding${s.yours ? ` (${s.yours} from your list)` : ''}`,
@@ -144,7 +146,10 @@ export class Scanner {
   // volume would never reach quiet coins, so each volume band is asked separately.
   async retraceRows() {
     const cfg = this.config.retrace;
-    const bands = [[cfg.highVolume24h], [cfg.volumeSplit, cfg.highVolume24h], [cfg.minVolume24h, cfg.volumeSplit]];
+    const low = cfg.minVolume24h;
+    const high = Math.max(cfg.highVolume24h, low);
+    const split = Math.min(Math.max(cfg.volumeSplit, low), high);
+    const bands = [[high], [split, high], [low, split]].filter(([min, max]) => max === undefined || max > min);
     const rows = new Map();
     for (const [min, max] of bands) {
       const range = { min_volume: min, min_marketcap: cfg.minMarketCap, max_marketcap: cfg.maxMarketCap };
@@ -173,6 +178,7 @@ export class Scanner {
         symbol: row.symbol,
         price: r.price,
         extra: { volume24h: num(row.volume), highVolume },
+        facts: { retrace: r.retrace, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume) },
         strength: 60 - Math.abs(r.retrace - cfg.level) * 300 - r.volumeVsPeak * 40,
         why: [
           `Retraced ${r.retrace.toFixed(3)} from the high (target ${cfg.level})`,
@@ -196,6 +202,7 @@ export class Scanner {
       const got = await this.inspect(row.address, row);
       await this.emit('fresh', got, {
         symbol: row.symbol,
+        facts: { ageMin: s.ageMin, volume1h: s.volume1h, swaps1h: s.swaps1h, holders: s.holders, buyShare: s.buyShare },
         strength: 20 + Math.min(20, (s.volume1h / cfg.minVolume1h) * 5) + Math.min(20, s.smart * 7),
         why: [
           `${s.ageMin} min old, ${usd(s.marketCap)} market cap`,
@@ -252,6 +259,13 @@ export class Scanner {
       .slice(0, 25);
     if (best.length) { this.store.data.wallets = best; this.store.save(); }
     return best;
+  }
+
+  // New rules make old verdicts stale, and the next refresh should run straight away.
+  rulesChanged() {
+    this.cache.clear();
+    this.quietChecked.clear();
+    this.ranAt = {};
   }
 
   // One scan per page at a time: a second caller joins the one already running.

@@ -8,7 +8,7 @@ const REPEAT_AFTER = 6 * 3600;
 export class Store {
   constructor(file) {
     this.file = file;
-    this.data = { signals: [], wallets: [] };
+    this.data = { signals: [], wallets: [], rules: {} };
     try {
       this.data = { ...this.data, ...JSON.parse(readFileSync(file, 'utf8')) };
     } catch (e) {
@@ -30,7 +30,7 @@ export class Store {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
       }
-      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
+      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
       this.save();
       return false;
     }

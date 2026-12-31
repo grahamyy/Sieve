@@ -48,3 +48,12 @@ Let it run a few days, then read the Results tab. Loosen or tighten one setting 
 - Passing every filter does not make a coin safe. Most memecoins lose money.
 
 `npm test` runs the logic tests against made-up data.
+
+## Filters
+
+Tap **⚙ Filters** on any scan tab.
+
+- **Apply on this phone** only hides coins on that device. It can narrow, never widen.
+- **Save for scanner and alerts** changes what gets caught and alerted for everyone. With
+  `OPEN_ACCESS=true` it needs the edit code printed in the server log at startup
+  (set `EDIT_CODE` to choose your own). Very loose rules use more GMGN requests, so scans slow down.

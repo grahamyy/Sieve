@@ -21,6 +21,14 @@
   nav{display:flex;gap:6px}
   .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
   .bar button{white-space:nowrap;min-height:44px}
+  .bar span{flex:1;min-width:0}
+  .field{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+  .field span:first-child{flex:1}
+  .field input{width:112px;margin:0;padding:7px 9px;text-align:right;background:var(--bg)}
+  .field input.edited{border-color:var(--warn)}
+  .unit{width:26px;color:var(--mute);font-size:12px}
+  .stack{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+  .stack button{min-height:44px}
   button:disabled{opacity:.6}
   nav button{flex:1;padding:9px 2px;font-size:13px}
   button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
@@ -51,8 +59,9 @@
   <div id="status">Connecting…</div>
   <div class="head">
     <nav id="nav"></nav>
-    <div class="bar"><span id="age" class="meta"></span><button id="refresh">↻ Refresh</button></div>
+    <div class="bar"><span id="age" class="meta"></span><button id="openFilters">⚙ Filters</button><button id="refresh">↻ Refresh</button></div>
   </div>
+  <section id="filters" hidden></section>
   <section id="list"></section>
   <section id="check" hidden>
     <input id="addr" placeholder="Paste a token address" autocapitalize="off" autocomplete="off">
@@ -121,9 +130,122 @@ function card(s) {
 // The bar under the tabs belongs to whichever page is open.
 const LANE = { smart: 'smart', retrace: 'retrace', fresh: 'fresh', score: 'outcomes' };
 const busy = new Set(), note = {}, checked = new Map();
+let filtering = false; // is the filter panel open?
+
+// This phone's own filter. Storage can be unavailable, so it is never required.
+const read = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let view = read('sieveView', {});
+
+const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', safety: 'Safety (all tabs)' };
+const UNITS = { pct: '%', usd: '$', min: 'min', x: 'x', fib: '', wallets: '', count: '' };
+const toShown = (f, v) => f.unit === 'pct' ? +(v * 100).toFixed(4) : v;
+const fromShown = (f, v) => f.unit === 'pct' ? +(v / 100).toFixed(6) : v;
+const sectionsFor = (page) => page === 'check' ? ['safety'] : [page, 'safety'];
+const fieldsFor = (page) => state.filters.fields.filter((f) => sectionsFor(page).includes(f.section));
+
+function closeFilters() { filtering = false; $('filters').replaceChildren(); render(); }
+
+function openFilters() {
+  if (!state?.filters) return;
+  filtering = true;
+  const page = tab, rules = state.filters.rules;
+  const inputs = new Map();
+  const msg = el('p', 'warn', '');
+  const code = el('input', '');
+  code.placeholder = 'Edit code (only to save for the scanner)';
+  code.autocapitalize = 'off';
+  code.autocomplete = 'off';
+  code.value = read('sieveCode', '');
+
+  const cards = sectionsFor(page).map((section) => el('div', 'card', el('div', 'sym', SECTIONS[section]),
+    ...fieldsFor(page).filter((f) => f.section === section).map((f) => {
+      const input = el('input', view[f.id] === undefined ? '' : 'edited');
+      input.type = 'number';
+      input.step = 'any';
+      input.inputMode = 'decimal';
+      input.value = toShown(f, view[f.id] ?? rules[f.id]);
+      input.setAttribute('aria-label', f.label);
+      inputs.set(f, input);
+      return el('label', 'field', el('span', '', f.fact ? f.label : `${f.label} (scanner only)`), input, el('span', 'unit', UNITS[f.unit]));
+    })));
+
+  // What the form says, or null if a box is empty or not a number.
+  const typed = () => {
+    const out = new Map();
+    for (const [f, input] of inputs) {
+      const v = input.value.trim() === '' ? NaN : Number(input.value);
+      if (!Number.isFinite(v)) { msg.textContent = `${f.label}: enter a number`; return null; }
+      out.set(f, fromShown(f, v));
+    }
+    return out;
+  };
+  const button = (label, cls, onclick) => { const b = el('button', cls, label); b.onclick = onclick; return b; };
+
+  const forPhone = button('Apply on this phone', 'primary', async () => {
+    const values = typed();
+    if (!values) return;
+    const cannot = [];
+    for (const [f, v] of values) {
+      delete view[f.id];
+      if (v === rules[f.id]) continue;
+      const narrower = f.fact && (f.op === 'max' ? v < rules[f.id] : v > rules[f.id]);
+      if (narrower) view[f.id] = v;
+      else cannot.push(f.label);
+    }
+    write('sieveView', view);
+    await refresh();
+    if (cannot.length) msg.textContent = `A phone filter can only narrow. Use "Save for scanner" for: ${cannot.join(', ')}.`;
+    else closeFilters();
+  });
+
+  const send = async (body, done) => {
+    msg.textContent = 'Saving…';
+    try {
+      await call('/api/rules', { ...body, code: code.value });
+    } catch (e) { msg.textContent = e.message; return; }
+    write('sieveCode', code.value);
+    done();
+    write('sieveView', view);
+    closeFilters();
+    note[page] = 'Saved. Rescanning…';
+    await refresh();
+    if (LANE[page] && page !== 'score') await call('/api/refresh', { lane: LANE[page] }).catch(() => {});
+    note[page] = '';
+    await refresh();
+  };
+
+  const forScanner = button('Save for scanner and alerts', '', () => {
+    const values = typed();
+    if (!values) return;
+    const changed = {};
+    for (const [f, v] of values) if (v !== rules[f.id]) changed[f.id] = v;
+    send({ values: changed }, () => { for (const f of inputs.keys()) delete view[f.id]; });
+  });
+
+  $('filters').replaceChildren(...[
+    el('p', 'meta', '"This phone" only hides coins here. "Scanner" changes what gets caught and alerted, for everyone.'),
+    ...cards,
+    el('div', 'stack',
+      state.filters.needsCode ? code : null,
+      msg,
+      forPhone,
+      forScanner,
+      button('Clear this phone\'s filters', '', async () => { view = {}; write('sieveView', view); closeFilters(); await refresh(); }),
+      button('Restore original scanner rules', '', () => {
+        if (confirm('Put every scanner rule back to the original?')) send({ reset: true }, () => { view = {}; });
+      }),
+      button('Close', '', closeFilters)),
+  ]);
+  render();
+  scrollTo(0, 0);
+}
 
 function renderBar() {
   const st = state?.status?.[LANE[tab]];
+  const own = state?.filters ? fieldsFor(tab).filter((f) => view[f.id] !== undefined).length : 0;
+  $('openFilters').textContent = own ? `⚙ Filters (${own})` : '⚙ Filters';
+  $('openFilters').hidden = tab === 'score';
   $('refresh').disabled = busy.has(tab);
   $('refresh').textContent = busy.has(tab) ? 'Refreshing…' : '↻ Refresh';
   $('age').textContent = note[tab] || (
@@ -137,7 +259,7 @@ function renderBar() {
 // Built once: rebuilding the tabs on every refresh could swallow a tap.
 const tabButtons = Object.entries(TABS).map(([key, label]) => {
   const b = el('button', '', label);
-  b.onclick = () => { tab = key; render(); };
+  b.onclick = () => { tab = key; if (filtering) closeFilters(); else render(); };
   return [key, b];
 });
 $('nav').replaceChildren(...tabButtons.map(([, b]) => b));
@@ -145,17 +267,24 @@ $('nav').replaceChildren(...tabButtons.map(([, b]) => b));
 function render() {
   for (const [key, b] of tabButtons) b.setAttribute('aria-selected', key === tab);
   renderBar();
-  $('check').hidden = tab !== 'check';
-  $('score').hidden = tab !== 'score';
-  $('list').hidden = tab === 'check' || tab === 'score';
+  $('filters').hidden = !filtering;
+  $('check').hidden = filtering || tab !== 'check';
+  $('score').hidden = filtering || tab !== 'score';
+  $('list').hidden = filtering || tab === 'check' || tab === 'score';
   if (!state) return;
+  const cap = state.filters?.rules['fresh.maxMarketCap'];
+  if (cap) tabButtons.find(([key]) => key === 'fresh')[1].textContent = `New <${usd(cap).replace('$', '').replace('.00M', 'M').replace('.0', '')}`;
 
   if (!$('list').hidden) {
     // Alerts from the last 6 hours come first; high volume leads within each group.
     const rank = (s) => (Date.now() / 1000 - s.lastSeen < 21600 ? 0 : 2) + (s.highVolume ? 0 : 1);
     const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => rank(a) - rank(b));
-    $('list').replaceChildren(...(rows.length ? rows.map(card)
-      : [el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.')]));
+    const hidden = state.hidden?.[tab];
+    $('list').replaceChildren(...[
+      hidden ? el('div', 'meta', `${hidden} hidden by this phone's filters`) : null,
+      ...(rows.length ? rows.map(card)
+        : [el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.')]),
+    ].filter(Boolean));
   }
   if (tab === 'score') {
     const on = [state.alerts.ntfy && 'ntfy', state.alerts.telegram && 'Telegram'].filter(Boolean);
@@ -187,7 +316,8 @@ async function call(path, body) {
 
 async function refresh() {
   try {
-    state = await call('/api/state');
+    const own = Object.keys(view).length ? `?view=${encodeURIComponent(JSON.stringify(view))}` : '';
+    state = await call(`/api/state${own}`);
     offline = false;
   } catch { offline = true; }
   const st = state?.status || {};
@@ -234,6 +364,7 @@ async function checkCoin(address) {
   }
 }
 
+$('openFilters').onclick = () => (filtering ? closeFilters() : openFilters());
 $('refresh').onclick = async () => {
   const page = tab; // you may switch tabs while it runs
   busy.add(page);

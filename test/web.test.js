@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { editCode } from '../src/filters.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
@@ -125,4 +126,29 @@ test('test alert reaches ntfy', async (t) => {
   assert.deepEqual(await res.json(), { ok: true });
   assert.equal(got[0].topic, 'sieve-test');
   assert.equal(got[0].title, 'Sieve test');
+});
+
+test('scanner rules need the edit code on an open page; phone filters do not', async (t) => {
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
+  t.after(app.stop);
+  const rules = (body) => visit(app.url, '/api/rules', JSON.stringify(body));
+  const state = async (path = '/api/state') => JSON.parse((await visit(app.url, path)).text);
+  const values = { 'fresh.maxMarketCap': 200_000 };
+
+  assert.equal((await rules({ values })).status, 403);
+  assert.equal((await rules({ values, code: 'aaaa-aaaa' })).status, 403);
+  assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
+
+  const code = editCode('test');
+  assert.equal((await rules({ values: { 'safety.maxTop10': 9 }, code })).status, 400);
+  assert.equal((await rules({ values, code })).status, 200);
+  const after = await state();
+  assert.equal(after.filters.rules['fresh.maxMarketCap'], 200_000);
+  assert.deepEqual(after.filters.changed, ['fresh.maxMarketCap']);
+  assert.ok(!JSON.stringify(after).includes(code), 'the code is never sent to the page');
+  assert.equal((await state(`/api/state?view=${encodeURIComponent('{"fresh.maxMarketCap":20000}')}`)).filters.rules['fresh.maxMarketCap'], 200_000);
+  assert.equal((await state('/api/state?view=nonsense')).open, true);
+
+  assert.equal((await rules({ reset: true, code })).status, 200);
+  assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
 });

@@ -81,7 +81,8 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
     : undefined;
   m.blockZero = zero?.total;
   atMost('Block-zero buys', zero?.total, limits.maxBlockZeroTotal);
-  atMost('Largest block-zero buy', zero?.single, limits.maxBlockZeroSingle, false);
+  m.blockZeroSingle = zero?.single;
+  atMost('Largest block-zero buy', m.blockZeroSingle, limits.maxBlockZeroSingle, false);
 
   m.freshRate = first(num(stat.fresh_wallet_rate), num(listing.fresh_wallet_rate));
   atMost('Fresh wallets', m.freshRate, limits.maxFreshRate);
@@ -93,10 +94,12 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   // Checked when GMGN supplies them; GMGN does not supply them for every coin.
   atMost('Rug ratio', first(num(listing.rug_ratio), num(security.rug_ratio)), limits.maxRugRatio, false);
   atMost('Insider trading', first(num(security.rat_trader_amount_rate), num(stat.top_rat_trader_percentage), num(listing.rat_trader_amount_rate)), limits.maxRatTrader, false);
-  atMost('Suspected insiders hold', first(num(security.suspected_insider_hold_rate), num(listing.suspected_insider_hold_rate)), limits.maxInsiderHold, false);
+  m.insiderHold = first(num(security.suspected_insider_hold_rate), num(listing.suspected_insider_hold_rate));
+  atMost('Suspected insiders hold', m.insiderHold, limits.maxInsiderHold, false);
   const dev = [stat.dev_team_hold_rate, stat.creator_hold_rate, security.dev_team_hold_rate, security.creator_balance_rate, listing.dev_team_hold_rate]
     .map(num).filter((v) => v !== undefined);
-  atMost('Dev holds', dev.length ? Math.max(...dev) : undefined, limits.maxDevHold, false);
+  m.devHold = dev.length ? Math.max(...dev) : undefined;
+  atMost('Dev holds', m.devHold, limits.maxDevHold, false);
   atMost('Sell tax', num(security.sell_tax), limits.maxSellTax, false);
   if (flag(first(security.is_wash_trading, listing.is_wash_trading))) fails.push('Wash trading detected');
 
@@ -105,6 +108,8 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   if (launches > 20) warnings.push(`Dev has launched ${launches} coins`);
   const selfHeld = num(holders.find((w) => w.address === mint)?.amount_percentage);
   if (selfHeld > 0.1) warnings.push(`Token contract holds ${pct(selfHeld)}`);
+
+  if (onCurve) delete m.liquidity;
 
   const verdict = fails.length ? 'reject' : unknown.length ? 'unverified' : 'pass';
   return { verdict, fails, unknown, warnings, metrics: m };

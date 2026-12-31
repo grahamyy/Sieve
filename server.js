@@ -11,6 +11,7 @@ import { makeAuth, loginPage, setupPage, lockedPage } from './src/web.js';
 import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep } from './src/util.js';
+import { FIELDS, applyRules, cleanValues, codeMatches, editCode, mergeRules, shows, valuesOf } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
 loadEnv(root('./.env'));
@@ -38,8 +39,15 @@ if (HOSTED && key && !process.env.NTFY_TOPIC) {
   process.env.NTFY_TOPIC = `sieve-${createHmac('sha256', key).update('ntfy-topic').digest('hex').slice(0, 20)}`;
 }
 const notifier = makeNotifier();
+// Your saved filter rules on top of the defaults. The scanner reads this object live.
+const rules = mergeRules(CONFIG, store.data.rules, {}).changed;
+const live = structuredClone(CONFIG);
+applyRules(live, CONFIG, rules);
+store.data.rules = rules;
+// On an open page, changing the scanner's rules needs this code.
+const EDIT_CODE = OPEN && key ? process.env.EDIT_CODE || editCode(key) : undefined;
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), store, config: CONFIG, notify: notifier.signal })
+  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal })
   : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
@@ -88,7 +96,7 @@ async function handle(req, res) {
   if (!PASSWORD && !HOSTED && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) {
     return send(res, 403, { error: 'Open this as localhost' });
   }
-  const { pathname } = new URL(req.url, 'http://x');
+  const { pathname, searchParams } = new URL(req.url, 'http://x');
   const get = req.method === 'GET';
   if (get && pathname === '/favicon.ico') return send(res, 200, ASSETS['icon-180.png'], 'image/png');
   if (get && Object.hasOwn(PUBLIC, pathname)) return send(res, 200, ASSETS[pathname.slice(1)], PUBLIC[pathname]);
@@ -111,14 +119,22 @@ async function handle(req, res) {
   if (!scanner) return send(res, 503, { error: 'Add your GMGN API key first' });
 
   if (get && pathname === '/api/state') {
+    let view = {};
+    try { view = cleanValues(JSON.parse(searchParams.get('view') || '{}')).values; } catch { /* ignore a garbled filter */ }
+    const caught = store.data.signals.filter((s) => shows(s, store.data.rules));
+    const signals = caught.filter((s) => shows(s, store.data.rules, view));
+    const hidden = {};
+    for (const s of caught) if (!signals.includes(s)) hidden[s.lane] = (hidden[s.lane] || 0) + 1;
     return send(res, 200, {
-      signals: store.data.signals.slice(0, 200),
+      signals: signals.slice(0, 200),
+      hidden,
+      filters: { fields: FIELDS, rules: valuesOf(live), changed: Object.keys(store.data.rules), needsCode: OPEN },
       scoreboard: store.scoreboard(),
       wallets: store.data.wallets,
       status: scanner.status,
       verdicts: scanner.verdicts,
       examples: EXAMPLE_WINNERS,
-      volume: { high: CONFIG.retrace.highVolume24h, min: CONFIG.retrace.minVolume24h },
+      volume: { high: live.retrace.highVolume24h, min: live.retrace.minVolume24h },
       // Anyone who knows the topic can push messages to your phone: never show it on an open page.
       alerts: { ...notifier.channels, topic: OPEN ? undefined : process.env.NTFY_TOPIC },
       open: OPEN,
@@ -137,6 +153,25 @@ async function handle(req, res) {
       const scan = scanner.refresh(body.lane);
       if (scan) await Promise.race([scan, sleep(20_000)]); // a long scan carries on by itself
       return send(res, 200, { skipped: !scan, status: scanner.status[body.lane] });
+    }
+    if (pathname === '/api/rules') {
+      if (OPEN && !codeMatches(body.code, EDIT_CODE)) {
+        await sleep(700); // slows down guessing
+        return send(res, 403, { error: 'Wrong edit code' });
+      }
+      const { changed, errors } = mergeRules(CONFIG, body.reset ? {} : store.data.rules, body.reset ? {} : body.values);
+      if (errors.length) return send(res, 400, { error: errors.join('. ') });
+      const highlight = live.retrace.highVolume24h;
+      store.data.rules = changed;
+      applyRules(live, CONFIG, changed);
+      if (live.retrace.highVolume24h !== highlight) {
+        for (const s of store.data.signals) {
+          if (s.volume24h !== undefined) s.highVolume = s.volume24h >= live.retrace.highVolume24h;
+        }
+      }
+      store.save();
+      scanner.rulesChanged();
+      return send(res, 200, { rules: valuesOf(live) });
     }
     if (pathname === '/api/learn') {
       if (OPEN) return send(res, 403, { error: 'Changing watched wallets needs a password' });
@@ -161,6 +196,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   scanner.start();
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
+  if (EDIT_CODE) console.log(`filter edit code (keep private): ${EDIT_CODE}`);
   if (OPEN && !store.data.wallets.length) {
     // Retried until it succeeds: there is no button for this on an open page.
     const learn = () => scanner.learnWallets(EXAMPLE_WINNERS)
