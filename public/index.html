@@ -17,7 +17,11 @@
   main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 14px calc(60px + env(safe-area-inset-bottom))}
   h1{margin:0;font-size:22px;letter-spacing:-.02em}
   #status{color:var(--mute);font-size:12px;margin:2px 0 12px}
-  nav{display:flex;gap:6px;position:sticky;top:env(safe-area-inset-top);background:var(--bg);padding:8px 0;z-index:1}
+  .head{position:sticky;top:env(safe-area-inset-top);background:var(--bg);padding:8px 0;z-index:1}
+  nav{display:flex;gap:6px}
+  .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
+  .bar button{white-space:nowrap;min-height:44px}
+  button:disabled{opacity:.6}
   nav button{flex:1;padding:9px 2px;font-size:13px}
   button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
   button{cursor:pointer}
@@ -45,7 +49,10 @@
 <main>
   <h1>Sieve</h1>
   <div id="status">Connecting…</div>
-  <nav id="nav"></nav>
+  <div class="head">
+    <nav id="nav"></nav>
+    <div class="bar"><span id="age" class="meta"></span><button id="refresh">↻ Refresh</button></div>
+  </div>
   <section id="list"></section>
   <section id="check" hidden>
     <input id="addr" placeholder="Paste a token address" autocapitalize="off" autocomplete="off">
@@ -111,13 +118,33 @@ function card(s) {
     links(s.mint));
 }
 
+// The bar under the tabs belongs to whichever page is open.
+const LANE = { smart: 'smart', retrace: 'retrace', fresh: 'fresh', score: 'outcomes' };
+const busy = new Set(), note = {}, checked = new Map();
+
+function renderBar() {
+  const st = state?.status?.[LANE[tab]];
+  $('refresh').disabled = busy.has(tab);
+  $('refresh').textContent = busy.has(tab) ? 'Refreshing…' : '↻ Refresh';
+  $('age').textContent = note[tab] || (
+    tab === 'check' ? (checked.size ? `${checked.size} checked` : 'No coins checked yet')
+    : st?.running ? 'Scanning now…'
+    : st?.error ? st.error
+    : st?.okAt ? `${tab === 'score' ? 'Prices checked' : 'Scanned'} ${ago(st.okAt)}`
+    : 'Waiting for first scan');
+}
+
+// Built once: rebuilding the tabs on every refresh could swallow a tap.
+const tabButtons = Object.entries(TABS).map(([key, label]) => {
+  const b = el('button', '', label);
+  b.onclick = () => { tab = key; render(); };
+  return [key, b];
+});
+$('nav').replaceChildren(...tabButtons.map(([, b]) => b));
+
 function render() {
-  $('nav').replaceChildren(...Object.entries(TABS).map(([key, label]) => {
-    const b = el('button', '', label);
-    b.setAttribute('aria-selected', key === tab);
-    b.onclick = () => { tab = key; render(); };
-    return b;
-  }));
+  for (const [key, b] of tabButtons) b.setAttribute('aria-selected', key === tab);
+  renderBar();
   $('check').hidden = tab !== 'check';
   $('score').hidden = tab !== 'score';
   $('list').hidden = tab === 'check' || tab === 'score';
@@ -164,17 +191,24 @@ async function refresh() {
     offline = false;
   } catch { offline = true; }
   const st = state?.status || {};
-  const errors = Object.entries(st).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
+  // Throttling clears itself, so it only shows on the page it affects.
+  const errors = Object.entries(st).filter(([, v]) => v.error && !v.error.startsWith('Rate limited')).map(([k, v]) => `${k}: ${v.error}`);
   $('status').className = offline || errors.length ? 'bad' : '';
   $('status').textContent = offline ? 'Scanner is not reachable'
     : errors.length ? errors[0]
     : st.smart?.okAt ? `Live · smart money checked ${ago(st.smart.okAt)}` : 'Starting first sweep…';
-  if (tab !== 'check') render();
+  render();
 }
 
 async function checkCoin(address) {
-  const box = el('div', 'card', el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
-  $('results').prepend(box);
+  // Checking a coin again updates its card instead of adding another.
+  let box = checked.get(address);
+  if (!box) {
+    box = el('div', 'card');
+    checked.set(address, box);
+    $('results').prepend(box);
+  }
+  box.replaceChildren(el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
   try {
     const r = await call('/api/check', { address });
     const v = r.safety.verdict;
@@ -200,6 +234,27 @@ async function checkCoin(address) {
   }
 }
 
+$('refresh').onclick = async () => {
+  const page = tab; // you may switch tabs while it runs
+  busy.add(page);
+  note[page] = '';
+  render();
+  try {
+    if (page === 'check') {
+      const typed = $('addr').value.trim();
+      const list = checked.size ? [...checked.keys()] : typed ? [typed] : [];
+      if (!list.length) note[page] = 'Check a coin first';
+      for (const a of list) await checkCoin(a);
+    } else {
+      const r = await call('/api/refresh', { lane: LANE[page] });
+      if (r.skipped) note[page] = 'Already up to date';
+      await refresh();
+    }
+  } catch (e) { note[page] = e.message; }
+  busy.delete(page);
+  render();
+  if (note[page]) setTimeout(() => { note[page] = ''; render(); }, 4000);
+};
 $('go').onclick = () => { const a = $('addr').value.trim(); if (a) checkCoin(a); };
 $('examples').onclick = async () => { for (const a of state?.examples || []) await checkCoin(a); };
 $('learn').onclick = async () => {

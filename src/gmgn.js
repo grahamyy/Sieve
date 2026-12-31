@@ -32,6 +32,7 @@ export class Limiter {
   block(untilMs) {
     this.blockedUntil = Math.max(this.blockedUntil, untilMs);
     this.tokens = 0;
+    this.last = this.blockedUntil; // refill from empty, so no burst when the cooldown ends
   }
 }
 
@@ -51,7 +52,17 @@ export class Gmgn {
     this.limiter = limiter;
   }
 
-  async request(method, path, { query = {}, body, weight = 1 } = {}) {
+  // A short throttle is waited out and retried once, so one 429 does not abandon a sweep.
+  async request(method, path, options = {}) {
+    try {
+      return await this.send(method, path, options);
+    } catch (e) {
+      if (!(e.retryInMs <= 60_000)) throw e;
+      return this.send(method, path, options); // the limiter holds this until the cooldown is over
+    }
+  }
+
+  async send(method, path, { query = {}, body, weight = 1 } = {}) {
     await this.limiter.take(weight);
     const url = new URL(path, this.host);
     for (const [k, v] of Object.entries(query)) {
@@ -74,7 +85,9 @@ export class Gmgn {
       // Never retry inside a cooldown: GMGN extends the ban each time.
       const reset = Number(json.reset_at || res.headers.get('x-ratelimit-reset')) || nowSec() + 30;
       this.limiter.block(reset * 1000 + 1000);
-      throw new Error(`Rate limited by GMGN until ${new Date(reset * 1000).toLocaleTimeString()}`);
+      const retryInMs = Math.max(0, (reset - nowSec()) * 1000);
+      const error = new Error(`Rate limited by GMGN, pausing ${Math.ceil(retryInMs / 1000)}s`);
+      throw Object.assign(error, { retryInMs });
     }
     if (res.status === 401 || res.status === 403) {
       throw new Error(`GMGN refused the request (${res.status}): ${json.message || json.error || 'check API key; IPv4 only'}`);

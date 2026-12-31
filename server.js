@@ -5,12 +5,12 @@ import { createHmac } from 'node:crypto';
 import { CONFIG, EXAMPLE_WINNERS } from './config.js';
 import { loadEnv, makeApi } from './src/env.js';
 import { Store } from './src/store.js';
-import { Scanner } from './src/scanner.js';
+import { Scanner, REFRESH_GAP } from './src/scanner.js';
 import { makeNotifier } from './src/notify.js';
 import { makeAuth, loginPage, setupPage, lockedPage } from './src/web.js';
 import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
-import { isMint } from './src/util.js';
+import { isMint, sleep } from './src/util.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
 loadEnv(root('./.env'));
@@ -116,6 +116,7 @@ async function handle(req, res) {
       scoreboard: store.scoreboard(),
       wallets: store.data.wallets,
       status: scanner.status,
+      verdicts: scanner.verdicts,
       examples: EXAMPLE_WINNERS,
       volume: { high: CONFIG.retrace.highVolume24h, min: CONFIG.retrace.minVolume24h },
       // Anyone who knows the topic can push messages to your phone: never show it on an open page.
@@ -130,6 +131,12 @@ async function handle(req, res) {
       if (!isMint(body.address)) return send(res, 400, { error: 'That is not a Solana token address' });
       if (!allowed('check', 30, 600_000)) return send(res, 429, { error: 'Too many checks. Wait a few minutes.' });
       return send(res, 200, await scanner.explain(body.address));
+    }
+    if (pathname === '/api/refresh') {
+      if (!Object.hasOwn(REFRESH_GAP, body.lane)) return send(res, 400, { error: 'Unknown page' });
+      const scan = scanner.refresh(body.lane);
+      if (scan) await Promise.race([scan, sleep(20_000)]); // a long scan carries on by itself
+      return send(res, 200, { skipped: !scan, status: scanner.status[body.lane] });
     }
     if (pathname === '/api/learn') {
       if (OPEN) return send(res, 403, { error: 'Changing watched wallets needs a password' });
@@ -155,8 +162,13 @@ createServer((req, res) => handle(req, res).catch((e) => {
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {
-    scanner.learnWallets(EXAMPLE_WINNERS)
+    // Retried until it succeeds: there is no button for this on an open page.
+    const learn = () => scanner.learnWallets(EXAMPLE_WINNERS)
       .then((w) => console.log(`Learned ${w.length} wallets from the example coins`))
-      .catch((e) => console.error(`[learn] ${e.message}`));
+      .catch((e) => {
+        console.error(`[learn] ${e.message}`);
+        setTimeout(learn, 300_000).unref();
+      });
+    learn();
   }
 });

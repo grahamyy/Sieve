@@ -11,6 +11,7 @@ import { Store } from '../src/store.js';
 import { isMint } from '../src/util.js';
 import { Scanner } from '../src/scanner.js';
 import { startFake, fakeData, MINTS } from './fake-gmgn.js';
+import { createServer } from 'node:http';
 
 const q = (address) => new URLSearchParams({ address });
 const inputs = (mint) => ({
@@ -142,4 +143,54 @@ test('outcomes are only recorded near their checkpoint', () => {
   store.recordPrice(s, 2, 3600);
   assert.equal(s.after.h1, 1);
   assert.equal(s.after.m15, undefined);
+});
+
+test('after a throttle the limiter refills from empty instead of bursting', async () => {
+  const limiter = new Limiter(20, 5);
+  limiter.block(Date.now() + 100);
+  const from = Date.now();
+  await limiter.take(5); // 100ms cooldown, then 250ms to earn 5 at 20 a second
+  assert.ok(Date.now() - from >= 330, `only waited ${Date.now() - from}ms`);
+});
+
+test('a short throttle is retried once; a long ban is not', async (t) => {
+  let calls = 0, wait = 0;
+  const server = createServer((req, res) => {
+    if (++calls === 1) {
+      res.writeHead(429);
+      return res.end(JSON.stringify({ reset_at: Math.floor(Date.now() / 1000) + wait }));
+    }
+    res.end(JSON.stringify({ code: 0, data: { list: [1] } }));
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  t.after(() => server.close());
+  const api = () => new Gmgn({ apiKey: 'k', host: `http://127.0.0.1:${server.address().port}`, limiter: new Limiter(1000, 1000) });
+
+  wait = 1;
+  assert.deepEqual(await api().smartTrades(), [1]);
+  assert.equal(calls, 2);
+
+  calls = 0;
+  wait = 300;
+  await assert.rejects(api().smartTrades(), /Rate limited/);
+  assert.equal(calls, 1);
+});
+
+test('refresh scans one page only, joins a running scan and ignores rapid taps', async (t) => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  t.after(() => { fake.server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const api = new Gmgn({ apiKey: 'k', host: fake.url, limiter: new Limiter(1000, 1000) });
+  const scanner = new Scanner({ api, store: new Store(join(dir, 'state.json')), config: CONFIG });
+
+  const first = scanner.refresh('fresh');
+  assert.equal(scanner.status.fresh.running, true);
+  assert.equal(scanner.refresh('fresh'), first);
+  await first;
+  assert.equal(scanner.status.fresh.running, undefined);
+  assert.ok(scanner.status.fresh.okAt);
+  assert.equal(scanner.refresh('fresh'), null);
+  const paths = new Set(fake.seen.map((r) => r.path));
+  assert.ok(paths.has('/v1/trenches'));
+  assert.ok(!paths.has('/v1/user/smartmoney') && !paths.has('/v1/market/rank'), 'other pages were not scanned');
 });

@@ -98,6 +98,10 @@ test('opting in to no password opens the page but protects the topic and setting
   assert.equal(state.alerts.ntfy, true);
   assert.equal(state.alerts.topic, undefined);
   assert.equal((await visit(app.url, '/api/learn', '{"addresses":[]}')).status, 403);
+  assert.match(home.text, /id="refresh"/);
+  assert.equal((await visit(app.url, '/api/refresh', '{"lane":"nope"}')).status, 400);
+  assert.equal((await visit(app.url, '/api/refresh', '{"lane":"toString"}')).status, 400);
+  assert.equal((await visit(app.url, '/api/refresh', '{"lane":"fresh"}')).status, 200);
   assert.equal((await visit(app.url, '/api/test-alert', '{}')).status, 200);
   assert.equal((await visit(app.url, '/api/test-alert', '{}')).status, 429);
 });

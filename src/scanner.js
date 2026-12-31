@@ -7,6 +7,8 @@ import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 // Keep only what is re-read from the cache, so memory (and hosting cost) stays low.
 const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_holding_at }) =>
   ({ address, sell_amount_percentage, tags, end_holding_at }));
+// How soon after a scan the refresh button will run another (protects the API budget).
+export const REFRESH_GAP = { smart: 10, fresh: 10, retrace: 60, outcomes: 30 };
 const priceOf = (info) => num(info?.price?.price);
 const marketCapOf = (info) => {
   const price = priceOf(info);
@@ -22,7 +24,15 @@ export class Scanner {
     this.listings = new Map(); // latest listing row per coin (only source of rug_ratio)
     this.quietChecked = new Map();
     this.status = {};
+    this.verdicts = { pass: 0, reject: 0, unverified: 0 };
     this.running = false;
+    this.inflight = {};
+    this.refreshing = {};
+    this.ranAt = {};
+    this.sweeps = {
+      smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
+      wallets: this.sweepWallets, outcomes: this.sweepOutcomes,
+    };
   }
 
   // Full safety check, cached so the free request budget goes further.
@@ -39,6 +49,7 @@ export class Scanner {
     const safety = assess({ mint, info, security, listing: row, holders, traders }, this.config.safety);
     const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safety };
     this.cache.set(mint, result);
+    this.verdicts[safety.verdict] = (this.verdicts[safety.verdict] || 0) + 1;
     if (this.cache.size > 300) this.cache.delete(this.cache.keys().next().value);
     if (safety.verdict === 'reject') this.store.flagRug(mint, safety.fails);
     return result;
@@ -87,7 +98,8 @@ export class Scanner {
     const cfg = this.config.smart;
     this.addTrades(await this.api.smartTrades());
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
-    await this.forEachCoin(smartSignals([...this.trades.values()], cfg, nowSec(), mine), async (s) => {
+    const signals = smartSignals([...this.trades.values()], cfg, nowSec(), mine);
+    await this.forEachCoin(signals, async (s) => {
       const got = await this.inspect(s.mint);
       const mc = marketCapOf(got.info);
       if (mc > cfg.maxMarketCap) return;
@@ -103,6 +115,7 @@ export class Scanner {
         ],
       });
     });
+    return { trades: this.trades.size, candidates: signals.length };
   }
 
   async sweepWallets() {
@@ -145,13 +158,16 @@ export class Scanner {
     const cfg = this.config.retrace;
     const due = (r) => num(r.volume) >= cfg.highVolume24h
       || nowSec() - (this.quietChecked.get(r.address) ?? 0) >= cfg.quietRecheckMin * 60;
-    const rows = (await this.retraceRows())
+    const all = await this.retraceRows();
+    let inZone = 0;
+    const rows = all
       .filter((r) => isMint(r.address) && retraceCandidate(r, cfg) && due(r) && !obviousReject(r, this.config.safety));
     await this.forEachCoin(rows, async (row) => {
       const r = await this.retraceFor(row.address);
       const highVolume = num(row.volume) >= cfg.highVolume24h;
       if (!highVolume) this.quietChecked.set(row.address, nowSec());
       if (!r?.ok) return;
+      inZone++;
       const got = await this.inspect(row.address, row);
       await this.emit('retrace', got, {
         symbol: row.symbol,
@@ -165,15 +181,18 @@ export class Scanner {
         ],
       });
     });
+    return { listed: all.length, charted: rows.length, inZone };
   }
 
   async sweepFresh() {
     const cfg = this.config.fresh;
     const rows = await this.api.newCoins({ max_marketcap: cfg.maxMarketCap, min_marketcap: cfg.minMarketCap, min_holder_count: cfg.minHolders });
+    let inspected = 0;
     await this.forEachCoin(this.remember(rows), async (row) => {
       if (!isMint(row.address)) return;
       const s = freshStats(row, nowSec());
       if (freshMisses(s, cfg).length || obviousReject(row, this.config.safety)) return;
+      inspected++;
       const got = await this.inspect(row.address, row);
       await this.emit('fresh', got, {
         symbol: row.symbol,
@@ -185,6 +204,7 @@ export class Scanner {
         ],
       });
     });
+    return { listed: rows.length, inspected };
   }
 
   async sweepOutcomes() {
@@ -234,24 +254,54 @@ export class Scanner {
     return best;
   }
 
+  // One scan per page at a time: a second caller joins the one already running.
+  run(name) {
+    this.inflight[name] ??= (async () => {
+      const { running, error, ...last } = this.status[name] ?? {};
+      this.status[name] = { ...this.status[name], running: true };
+      try {
+        const counts = await this.sweeps[name].call(this);
+        // Log each lane's first success so a silently empty feed shows up.
+        if (counts && !last.okAt) console.log(`[${name}] first sweep ok ${JSON.stringify(counts)}`);
+        this.status[name] = { okAt: nowSec(), ...counts };
+      } catch (e) {
+        this.status[name] = { ...last, error: e.message };
+        console.error(`[${name}] ${e.message}`);
+      } finally {
+        this.ranAt[name] = nowSec();
+        delete this.inflight[name];
+      }
+    })();
+    return this.inflight[name];
+  }
+
+  // Latest prices for the coins already listed on one page.
+  async reprice(lane) {
+    const shown = this.store.open(nowSec()).filter((s) => s.lane === lane).slice(0, 20);
+    await this.forEachCoin(shown, async (s) => {
+      this.store.recordPrice(s, priceOf(await this.api.info(s.mint)), nowSec());
+    });
+    this.store.save();
+  }
+
+  // The refresh button: this page only. Returns null when it was scanned moments ago.
+  refresh(name) {
+    if (this.refreshing[name]) return this.refreshing[name];
+    if (!this.inflight[name] && nowSec() - (this.ranAt[name] ?? 0) < REFRESH_GAP[name]) return null;
+    const prices = name === 'outcomes' ? null
+      : this.reprice(name).catch((e) => console.error(`[refresh] ${e.message}`));
+    this.refreshing[name] = Promise.all([this.run(name), prices]).finally(() => delete this.refreshing[name]);
+    return this.refreshing[name];
+  }
+
   start() {
     this.running = true;
-    const loop = async (name, fn) => {
+    const loop = async (name) => {
       while (this.running) {
-        try {
-          await fn.call(this);
-          this.status[name] = { okAt: nowSec() };
-        } catch (e) {
-          this.status[name] = { ...this.status[name], error: e.message };
-          console.error(`[${name}] ${e.message}`);
-        }
+        await this.run(name);
         await sleep(this.config.timing[name] * 1000);
       }
     };
-    loop('smart', this.sweepSmart);
-    loop('fresh', this.sweepFresh);
-    loop('retrace', this.sweepRetrace);
-    loop('wallets', this.sweepWallets);
-    loop('outcomes', this.sweepOutcomes);
+    for (const name of Object.keys(this.sweeps)) loop(name);
   }
 }
