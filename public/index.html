@@ -135,7 +135,7 @@ function card(s) {
   c.info.replaceChildren(...[
     el('div', 'top', el('span', 'sym', s.symbol), el('span', 'score', `${s.score}/100`)),
     s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
-    el('div', 'meta', `${usd(s.marketCap)} · alerted ${ago(s.at)} · since alert `,
+    el('div', 'meta', `${usd(s.marketCap)} · ${s.lastBuy ? `newest buy ${ago(s.lastBuy)}` : `alerted ${ago(s.at)}`} · since ${s.quiet ? 'listed' : 'alert'} `,
       el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', pct(change))),
     s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
     el('ul', '', ...s.why.map((w) => el('li', '', w))),
@@ -143,7 +143,7 @@ function card(s) {
   ].filter(Boolean));
   c.chart.set(s.supply, [
     s.levels?.fib > 0 ? ['.786', s.levels.fib, 'var(--warn)'] : null,
-    s.entry > 0 ? ['alert', s.entry, 'var(--mute)'] : null,
+    s.entry > 0 ? [s.quiet ? 'listed' : 'alert', s.entry, 'var(--mute)'] : null,
   ].filter(Boolean));
   return c.root;
 }
@@ -295,9 +295,9 @@ const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } ca
 try { localStorage.removeItem('sieveView'); localStorage.removeItem('sieveCode'); } catch {} // left over from an older version
 
 const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', safety: 'Safety (all tabs)' };
-const UNITS = { pct: '%', usd: '$', min: 'min', x: 'x', fib: '', wallets: '', count: '' };
-const toShown = (f, v) => f.unit === 'pct' ? +(v * 100).toFixed(4) : v;
-const fromShown = (f, v) => f.unit === 'pct' ? +(v / 100).toFixed(6) : v;
+const UNITS = { pct: '%', usd: '$', min: 'min', hr: 'hours', x: 'x', fib: '', wallets: '', count: '' };
+const toShown = (f, v) => f.unit === 'pct' ? +(v * 100).toFixed(4) : f.unit === 'hr' ? +(v / 60).toFixed(2) : v;
+const fromShown = (f, v) => f.unit === 'pct' ? +(v / 100).toFixed(6) : f.unit === 'hr' ? Math.round(v * 60) : v;
 const sectionsFor = (page) => page === 'check' ? ['safety'] : [page, 'safety'];
 const fieldsFor = (page) => state.filters.fields.filter((f) => sectionsFor(page).includes(f.section));
 
@@ -366,6 +366,7 @@ function renderBar() {
   $('refresh').textContent = busy.has(tab) ? 'Refreshing…' : '↻ Refresh';
   $('age').textContent = note[tab] || (
     tab === 'check' ? (checked.size ? `${checked.size} checked` : 'No coins checked yet')
+    : tab === 'smart' && st?.waiting ? `${st.waiting} coins still to check`
     : st?.running ? 'Scanning now…'
     : st?.error ? st.error
     : st?.okAt ? `${tab === 'score' ? 'Prices checked' : 'Scanned'} ${ago(st.okAt)}`
@@ -392,9 +393,9 @@ function render() {
   if (cap) tabButtons.find(([key]) => key === 'fresh')[1].textContent = `New <${usd(cap).replace('$', '').replace('.00M', 'M').replace('.0', '')}`;
 
   if (!$('list').hidden) {
-    // Alerts from the last 6 hours come first; high volume leads within each group.
+    // Smart buys: newest buy first. Elsewhere alerts from the last 6 hours come first; high volume leads.
     const rank = (s) => (Date.now() / 1000 - s.lastSeen < 21600 ? 0 : 2) + (s.highVolume ? 0 : 1);
-    const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => rank(a) - rank(b));
+    const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => tab === 'smart' ? (b.lastBuy ?? b.at) - (a.lastBuy ?? a.at) : rank(a) - rank(b));
     sync($('list'), rows.length ? rows.map(card) : [emptyNote]);
   }
   if (tab === 'score') {

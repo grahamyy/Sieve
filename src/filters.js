@@ -9,7 +9,7 @@ export const FIELDS = [
   field('smart', 'minWallets', 'Smart wallets still holding, at least', 'wallets', 2, 20, 'wallets', 'min'),
   field('smart', 'minBuyUsd', 'Each wallet bought at least', 'usd', 0, 100_000, 'smallestBuy', 'min'),
   field('smart', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 1_000_000_000, 'marketCap', 'max'),
-  field('smart', 'windowMin', 'Look at buys from the last', 'min', 5, 240),
+  field('smart', 'windowMin', 'Look at buys from the last', 'hr', 15, 4320), // stored in minutes
   field('smart', 'minHeldMin', 'Held for at least', 'min', 0, 120),
   field('smart', 'minHoldFraction', 'Still holding at least', 'pct', 0.1, 1),
 
@@ -50,7 +50,9 @@ const PAIRS = [
   ['retrace.minMarketCap', 'retrace.maxMarketCap', '.786 market cap'],
   ['fresh.minMarketCap', 'fresh.maxMarketCap', 'New coin market cap'],
 ];
-const WHOLE = new Set(['wallets', 'count', 'min']);
+const WHOLE = new Set(['wallets', 'count', 'min', 'hr']);
+// A limit the way the app shows it.
+const shown = (f, v) => (f.unit === 'pct' ? `${+(v * 100).toFixed(4)}%` : f.unit === 'hr' ? `${v / 60}` : String(v));
 
 // Keep only known fields with sensible numbers. `errors` says what was refused.
 export function cleanValues(input) {
@@ -59,7 +61,7 @@ export function cleanValues(input) {
     const f = BY_ID.get(id);
     if (!f) continue;
     const x = typeof raw === 'number' ? raw : NaN;
-    if (!Number.isFinite(x) || x < f.min || x > f.max) errors.push(`${f.label}: out of range`);
+    if (!Number.isFinite(x) || x < f.min || x > f.max) errors.push(`${f.label}: enter ${shown(f, f.min)} to ${shown(f, f.max)}${f.unit === 'hr' ? ' hours' : ''}`);
     else values[id] = WHOLE.has(f.unit) ? Math.round(x) : x;
   }
   return { values, errors };

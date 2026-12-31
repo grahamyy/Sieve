@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { writeFileSync, rmSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
@@ -147,4 +148,18 @@ test('filters save without a code, are validated, and only accept JSON', async (
 
   assert.equal((await rules({ reset: true })).status, 200);
   assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
+});
+
+test('smart buys list only coins inside the window that wallets still hold, compressed', async (t) => {
+  const file = `/tmp/sieve-web-smart-${process.pid}.json`;
+  const now = Math.floor(Date.now() / 1000);
+  const smart = (symbol, hoursAgo, extra = {}) => ({ lane: 'smart', mint: symbol, symbol, at: now, lastSeen: now, lastBuy: now - hoursAgo * 3600, facts: {}, why: [], ...extra });
+  writeFileSync(file, JSON.stringify({ signals: [smart('OLDER', 30), smart('NEW', 1), smart('GONE', 40), smart('SOLD', 2, { exited: true })], wallets: [{ address: 'x' }], rules: {} }));
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1', STATE_FILE: file });
+  t.after(() => { app.stop(); rmSync(file, { force: true }); });
+  const plain = JSON.parse((await visit(app.url, '/api/state')).text);
+  assert.deepEqual(plain.signals.map((s) => s.symbol), ['NEW', 'OLDER']);
+  const res = await fetch(`${app.url}/api/state`, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(res.headers.get('content-encoding'), 'gzip');
+  assert.equal((await res.json()).signals.length, 2);
 });

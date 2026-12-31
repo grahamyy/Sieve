@@ -3,6 +3,22 @@ import { num, first, toSec, usd, IGNORED_MINTS } from './util.js';
 
 // ---- 1. Smart wallets bought and are still holding ----
 
+// A smart wallet's position as a coin's holder list reports it, written as trades.
+// `snap` marks when it was read.
+export function snapshotTrades(mint, symbol, holders, now) {
+  const out = [];
+  for (const h of holders) {
+    const bought = num(h.buy_amount_cur);
+    const since = toSec(num(h.start_holding_at));
+    if (!h.address || !(bought > 0) || !(since > 0) || [1, 2].includes(num(h.addr_type))) continue;
+    const sold = h.end_holding_at ? 1 : num(h.sell_amount_percentage) ?? 0;
+    const t = { maker: h.address, base_address: mint, base_token: { symbol }, snap: now };
+    out.push({ ...t, side: 'buy', amount_usd: num(h.buy_volume_cur), token_amount: bought, timestamp: since });
+    if (sold > 0) out.push({ ...t, side: 'sell', token_amount: bought * sold, timestamp: now });
+  }
+  return out;
+}
+
 export function tradeKey(t) {
   return `${t.transaction_hash || t.tx_hash}:${t.maker}:${t.base_address}:${t.side}`;
 }

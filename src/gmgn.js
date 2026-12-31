@@ -124,12 +124,21 @@ export class Gmgn {
     return d?.rank ?? [];
   }
 
+  // The coins with the most smart wallets in them over the last day.
+  async smartCoins(range = {}) {
+    const d = await this.request('GET', '/v1/market/rank', {
+      query: { chain: CHAIN, interval: '24h', order_by: 'smart_degen_count', direction: 'desc', limit: 100, filters: ['renounced', 'frozen'], ...range },
+      weight: 3,
+    });
+    return d?.rank ?? [];
+  }
+
   async newCoins(filters) {
     const section = { filters: ['offchain', 'onchain'], launchpad_platform_v2: true, limit: 80, ...filters };
     const d = await this.request('POST', '/v1/trenches', {
       query: { chain: CHAIN },
       body: { version: 'v2', new_creation: section, near_completion: section, completed: section },
-      weight: 2,
+      weight: 3,
     });
     return [...(d?.new_creation ?? []), ...(d?.pump ?? d?.near_completion ?? []), ...(d?.completed ?? [])];
   }

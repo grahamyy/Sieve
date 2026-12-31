@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
 import { CONFIG, EXAMPLE_WINNERS } from './config.js';
@@ -10,7 +11,8 @@ import { makeNotifier } from './src/notify.js';
 import { makeAuth, loginPage, setupPage, lockedPage } from './src/web.js';
 import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
-import { isMint, sleep } from './src/util.js';
+import { isMint, sleep, nowSec } from './src/util.js';
+import { TradeLog } from './src/tradelog.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -45,7 +47,7 @@ const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal })
+  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')) })
   : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
@@ -65,7 +67,7 @@ function send(res, code, body, type = 'application/json', headers = {}) {
     'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     ...headers,
   });
-  res.end(type === 'application/json' ? JSON.stringify(body) : body);
+  res.end(type === 'application/json' && !Buffer.isBuffer(body) ? JSON.stringify(body) : body);
 }
 const html = (res, code, body) => send(res, code, body, 'text/html; charset=utf-8');
 
@@ -87,6 +89,17 @@ function allowed(name, max, windowMs) {
   if (recent[name].length >= max) return false;
   recent[name].push(now);
   return true;
+}
+
+// Each page gets its own allowance. Smart buys are listed by their newest buy,
+// and drop off when they are older than the window or the wallets have sold.
+function listed() {
+  const since = nowSec() - live.smart.windowMin * 60;
+  const counts = {};
+  return store.data.signals
+    .filter((s) => shows(s, store.data.rules) && (s.lane !== 'smart' || (!s.exited && (s.lastBuy ?? s.at) >= since)))
+    .sort((a, b) => (b.lastBuy ?? b.at) - (a.lastBuy ?? a.at))
+    .filter((s) => (counts[s.lane] = (counts[s.lane] ?? 0) + 1) <= 100);
 }
 
 async function handle(req, res) {
@@ -117,8 +130,8 @@ async function handle(req, res) {
   if (!scanner) return send(res, 503, { error: 'Add your GMGN API key first' });
 
   if (get && pathname === '/api/state') {
-    return send(res, 200, {
-      signals: store.data.signals.filter((s) => shows(s, store.data.rules)).slice(0, 200),
+    const data = {
+      signals: listed(),
       filters: { fields: FIELDS, rules: valuesOf(live), changed: Object.keys(store.data.rules) },
       scoreboard: store.scoreboard(),
       wallets: store.data.wallets,
@@ -129,7 +142,10 @@ async function handle(req, res) {
       // Anyone who knows the topic can push messages to your phone: never show it on an open page.
       alerts: { ...notifier.channels, topic: OPEN ? undefined : process.env.NTFY_TOPIC },
       open: OPEN,
-    });
+    };
+    // The list can be long and the page asks every few seconds, so it is compressed.
+    if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, data);
+    return send(res, 200, gzipSync(JSON.stringify(data)), 'application/json', { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
   }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');

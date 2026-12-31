@@ -7,10 +7,11 @@ export const MINTS = {
   retrace: 'RetraceCoin11111111111111111111111111111111',
   fresh: 'FreshCoin1111111111111111111111111111111111',
   quiet: 'QuietRetrace111111111111111111111111111111',
+  older: 'BoughtYesterday111111111111111111111111111',
 };
 
 const now = () => Math.floor(Date.now() / 1000);
-const names = { [MINTS.clean]: 'SAMPLE-A', [MINTS.bundled]: 'SAMPLE-B', [MINTS.retrace]: 'SAMPLE-C', [MINTS.fresh]: 'SAMPLE-D', [MINTS.quiet]: 'SAMPLE-E' };
+const names = { [MINTS.clean]: 'SAMPLE-A', [MINTS.bundled]: 'SAMPLE-B', [MINTS.retrace]: 'SAMPLE-C', [MINTS.fresh]: 'SAMPLE-D', [MINTS.quiet]: 'SAMPLE-E', [MINTS.older]: 'SAMPLE-F' };
 const wallet = (i, extra = {}) => ({
   address: `Ho1der${i}`, addr_type: 0, amount_percentage: 0.015, buy_amount_cur: 15_000_000,
   start_holding_at: now() - 3000 + i, sell_amount_percentage: 0, profit: 500, tags: [], maker_token_tags: [],
@@ -36,11 +37,22 @@ export function fakeData(path, q) {
     return { renounced_mint: true, renounced_freeze_account: true, burn_status: 'burn', top_10_holder_rate: '0.18',
       bundler_trader_amount_rate: bad ? '0.62' : '0.07', sell_tax: '' };
   }
+  // Smart wallets that bought 20 hours ago: too old for the live feed, visible in the holder list.
+  if (path === '/v1/market/token_top_holders' && q.get('tag') === 'smart_degen') {
+    if (mint !== MINTS.older) return { list: [] };
+    return { list: [1, 2, 3].map((i) => wallet(i, {
+      address: `Early${i}`, tags: ['smart_degen'], start_holding_at: now() - 20 * 3600 + i,
+      buy_amount_cur: 1000, buy_volume_cur: 700, sell_amount_percentage: 0,
+    })) };
+  }
   if (path === '/v1/market/token_top_holders' || path === '/v1/market/token_top_traders') {
     const rows = Array.from({ length: 12 }, (_, i) => wallet(i));
     if (bad) rows.push(wallet(99, { amount_percentage: 0.14, maker_token_tags: ['bundler'], start_holding_at: now() - 3600 }));
     rows.push({ address: 'Pool', addr_type: 2, amount_percentage: 0.4 });
     return { list: rows };
+  }
+  if (path === '/v1/market/rank' && q.get('order_by') === 'smart_degen_count') {
+    return { code: 0, data: { rank: [{ address: MINTS.older, symbol: 'SAMPLE-F', market_cap: 100_000, smart_degen_count: 3 }] } };
   }
   if (path === '/v1/market/rank') {
     // The real route wraps the list in a second envelope.

@@ -23,21 +23,34 @@ export class Store {
   }
 
   // Returns true when this is a new alert (not a refresh of a recent one).
-  addSignal(sig, now) {
-    const old = this.data.signals.find((s) => s.lane === sig.lane && s.mint === sig.mint && now - s.at < REPEAT_AFTER);
+  addSignal(sig, now, repeatAfter = REPEAT_AFTER) {
+    const old = this.data.signals.find((s) => s.lane === sig.lane && s.mint === sig.mint && now - s.at < repeatAfter);
     if (old) {
+      // Listed quietly for older buys, and a wallet has just bought: that is its first alert.
+      const first = old.quiet && sig.quiet === false;
+      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {} });
+      if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false });
       if (sig.volume24h !== undefined) {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
       }
       Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, supply: sig.supply, levels: sig.levels, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
       this.save();
-      return false;
+      return first;
     }
     this.data.signals.unshift({ ...sig, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
     this.data.signals.length = Math.min(this.data.signals.length, 2000);
     this.save();
     return true;
+  }
+
+  // Its smart wallets sold.
+  setExited(mint) {
+    let changed = false;
+    for (const s of this.data.signals) {
+      if (s.lane === 'smart' && s.mint === mint && !s.exited) { s.exited = true; changed = true; }
+    }
+    if (changed) this.save();
   }
 
   // A coin that later fails the safety gate gets flagged on its old alerts.
@@ -50,12 +63,14 @@ export class Store {
   }
 
   open(now) {
-    return this.data.signals.filter((s) => s.entry > 0 && now - s.at <= CHECKPOINTS.h24 + 3600);
+    // Smart buys stay on show for up to 72 hours, so their prices are followed that long.
+    return this.data.signals.filter((s) => s.entry > 0 && now - s.at <= (s.lane === 'smart' ? 72 * 3600 : CHECKPOINTS.h24 + 3600));
   }
 
   recordPrice(s, price, now) {
     if (!(price > 0)) return;
     s.lastPrice = price;
+    s.priced = now;
     s.peak = Math.max(s.peak, price);
     s.trough = Math.min(s.trough, price);
     const age = now - s.at;
@@ -73,7 +88,7 @@ export class Store {
       return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
     };
     return ['smart', 'retrace', 'fresh'].map((lane) => {
-      const all = this.data.signals.filter((s) => s.lane === lane && s.entry > 0);
+      const all = this.data.signals.filter((s) => s.lane === lane && !s.quiet && s.entry > 0);
       const h1 = all.map((s) => s.after.h1).filter((v) => v !== undefined);
       const h6 = all.map((s) => s.after.h6).filter((v) => v !== undefined);
       return {

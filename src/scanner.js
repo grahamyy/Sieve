@@ -1,6 +1,6 @@
 import { assess, obviousReject } from './safety.js';
 import {
-  smartSignals, confirmHolding, tradeKey, analyzeRetrace, retraceCandidate, freshStats, freshMisses, score,
+  smartSignals, confirmHolding, snapshotTrades, tradeKey, analyzeRetrace, retraceCandidate, freshStats, freshMisses, score,
 } from './lanes.js';
 import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 
@@ -11,6 +11,17 @@ const CHART_CANDLES = 96;
 // Keep only what is re-read from the cache, so memory (and hosting cost) stays low.
 const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_holding_at }) =>
   ({ address, sell_amount_percentage, tags, end_holding_at }));
+// Smart buys: a long look-back finds many coins, so only a few get the full check per
+// sweep. That keeps the live feed (which only reaches back minutes) read often.
+const SMART_CHECKS = 4;
+const RECHECK = { changed: 2 * 60, listed: 20 * 60, other: 2 * 3600 };
+const BACKFILL_AGAIN = 2 * 3600;
+const PUSH_IF_BOUGHT_WITHIN = 3600; // older buys are listed without a phone alert
+const walletsKey = (s) => `${s.wallets.length}:${s.lastBuy}`;
+const slimTrade = (t) => ({
+  transaction_hash: t.transaction_hash || t.tx_hash, maker: t.maker, side: t.side, base_address: t.base_address,
+  base_token: { symbol: t.base_token?.symbol }, amount_usd: t.amount_usd, token_amount: t.token_amount, timestamp: t.timestamp,
+});
 // How soon after a scan the refresh button will run another (protects the API budget).
 export const REFRESH_GAP = { smart: 10, fresh: 10, retrace: 60, outcomes: 30 };
 const priceOf = (info) => num(info?.price?.price);
@@ -22,9 +33,13 @@ const marketCapOf = (info) => {
 };
 
 export class Scanner {
-  constructor({ api, store, config, notify = async () => {} }) {
-    Object.assign(this, { api, store, config, notify });
+  constructor({ api, store, config, notify = async () => {}, tradeLog }) {
+    Object.assign(this, { api, store, config, notify, tradeLog });
     this.trades = new Map();
+    this.pairs = new Map(); // wallet:coin -> its trade keys
+    this.snapped = new Map(); // wallet:coin -> when its position was last read from holders
+    this.smartChecked = new Map();
+    this.backfilled = new Map();
     this.cache = new Map();
     this.listings = new Map(); // latest listing row per coin (only source of rug_ratio)
     this.quietChecked = new Map();
@@ -37,8 +52,12 @@ export class Scanner {
     this.charts = new Map();
     this.sweeps = {
       smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
-      wallets: this.sweepWallets, outcomes: this.sweepOutcomes,
+      wallets: this.sweepWallets, outcomes: this.sweepOutcomes, backfill: this.sweepBackfill,
     };
+    if (tradeLog) {
+      this.addTrades(tradeLog.read());
+      this.compact();
+    }
   }
 
   // Full safety check, cached so the free request budget goes further.
@@ -63,7 +82,7 @@ export class Scanner {
 
   async emit(lane, got, { strength, why, symbol, price, facts = {}, extra = {} }) {
     const { info, safety, mint } = got;
-    if (safety.verdict !== 'pass') return;
+    if (safety.verdict !== 'pass') return false;
     const sig = {
       lane, mint,
       symbol: String(info.symbol || symbol || mint.slice(0, 4)).slice(0, 24),
@@ -76,7 +95,10 @@ export class Scanner {
       facts: { ...safety.metrics, marketCap: marketCapOf(info), ...facts },
       ...extra,
     };
-    if (this.store.addSignal(sig, nowSec())) await this.notify(sig);
+    // One card per coin for as long as its smart buys are on show.
+    const repeatAfter = lane === 'smart' ? this.config.smart.windowMin * 60 : undefined;
+    if (this.store.addSignal(sig, nowSec(), repeatAfter) && !sig.quiet) await this.notify(sig);
+    return true;
   }
 
   remember(rows) {
@@ -96,41 +118,143 @@ export class Scanner {
     }
   }
 
+  // Adds smart-wallet trades to the history and returns the ones that were new.
+  // A position read from holders replaces what was collected for that wallet and coin.
   addTrades(list) {
-    for (const t of list) if (isMint(t.base_address)) this.trades.set(tradeKey(t), t);
-    const cutoff = nowSec() - this.config.smart.windowMin * 120;
-    for (const [k, t] of this.trades) if (toSec(num(t.timestamp)) < cutoff) this.trades.delete(k);
+    const added = [];
+    for (const t of list) {
+      if (!isMint(t.base_address) || !t.maker) continue;
+      const pair = `${t.maker}:${t.base_address}`;
+      const snapped = this.snapped.get(pair) ?? 0;
+      if (t.snap) {
+        if (t.snap < snapped) continue;
+        if (t.snap > snapped) {
+          for (const key of this.pairs.get(pair) ?? []) this.trades.delete(key);
+          this.pairs.delete(pair);
+          this.snapped.set(pair, t.snap);
+        }
+      } else if (toSec(num(t.timestamp)) <= snapped) continue;
+      const key = t.snap ? `snap:${pair}:${t.side}` : tradeKey(t);
+      if (this.trades.has(key)) continue;
+      this.trades.set(key, t);
+      if (!this.pairs.has(pair)) this.pairs.set(pair, new Set());
+      this.pairs.get(pair).add(key);
+      added.push(t);
+    }
+    const cutoff = nowSec() - (Math.max(this.config.smart.windowMin, 36 * 60) + 60) * 60;
+    for (const [key, t] of this.trades) {
+      if (toSec(num(t.timestamp)) >= cutoff) continue;
+      this.trades.delete(key);
+      const pair = `${t.maker}:${t.base_address}`;
+      this.pairs.get(pair)?.delete(key);
+      if (!this.pairs.get(pair)?.size) { this.pairs.delete(pair); this.snapped.delete(pair); }
+    }
+    return added;
+  }
+
+  keep(list) {
+    const added = this.addTrades(list);
+    this.tradeLog?.append(added);
+    if (this.tradeLog && nowSec() - this.compactedAt > 6 * 3600) this.compact();
+    return added;
+  }
+
+  compact() {
+    this.tradeLog.rewrite([...this.trades.values()]);
+    this.compactedAt = nowSec();
+  }
+
+  // Which coins need the full check now (lowest first), or null for not yet.
+  smartRank(s, now) {
+    const row = this.listings.get(s.mint);
+    if (row && (num(row.market_cap ?? row.usd_market_cap) > this.config.smart.maxMarketCap || obviousReject(row, this.config.safety))) {
+      this.smartChecked.set(s.mint, { at: now, key: walletsKey(s), ok: false });
+      return null;
+    }
+    const last = this.smartChecked.get(s.mint);
+    if (!last) return 0;
+    if (last.key !== walletsKey(s) && now - last.at >= RECHECK.changed) return 1;
+    return now - last.at >= (last.ok ? RECHECK.listed : RECHECK.other) ? 2 : null;
+  }
+
+  // Coins whose wallets have since sold come off the Smart buys list.
+  retire(signals, now) {
+    const holding = new Set(signals.map((s) => s.mint));
+    const known = new Set([...this.trades.values()].map((t) => t.base_address));
+    const since = now - this.config.smart.windowMin * 60;
+    for (const s of this.store.data.signals) {
+      if (s.lane === 'smart' && !s.exited && s.lastBuy >= since && known.has(s.mint) && !holding.has(s.mint)) {
+        this.store.setExited(s.mint);
+      }
+    }
+  }
+
+  async checkSmart(s) {
+    const cfg = this.config.smart;
+    const before = this.smartChecked.get(s.mint);
+    const mark = { at: nowSec(), key: walletsKey(s), ok: false };
+    this.smartChecked.set(s.mint, mark);
+    let got;
+    try { got = await this.inspect(s.mint); } catch (e) {
+      if (/Rate limited/.test(e.message)) { // try again soon, not in two hours
+        if (before) this.smartChecked.set(s.mint, before); else this.smartChecked.delete(s.mint);
+      }
+      throw e;
+    }
+    if (marketCapOf(got.info) > cfg.maxMarketCap) return;
+    const still = confirmHolding(s, [...got.holders, ...got.traders], cfg);
+    if (still.length < 2 || (still.length < cfg.minWallets && !s.yours)) return this.store.setExited(s.mint);
+    const bought = still.reduce((a, w) => a + w.usd, 0);
+    mark.ok = await this.emit('smart', got, {
+      symbol: s.symbol,
+      facts: { wallets: still.length, yours: s.yours, smallestBuy: Math.min(...still.map((w) => w.usd)) },
+      extra: { lastBuy: s.lastBuy, quiet: nowSec() - s.lastBuy > PUSH_IF_BOUGHT_WITHIN },
+      strength: 20 + still.length * 8 + s.yours * 10,
+      why: [
+        `${still.length} smart wallets bought and are still holding${s.yours ? ` (${s.yours} from your list)` : ''}`,
+        `${usd(bought)} bought by them in the last ${+(cfg.windowMin / 60).toFixed(1)}h`,
+      ],
+    });
   }
 
   async sweepSmart() {
-    const cfg = this.config.smart;
-    this.addTrades(await this.api.smartTrades());
+    this.keep((await this.api.smartTrades()).map(slimTrade));
+    const now = nowSec();
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
-    const signals = smartSignals([...this.trades.values()], cfg, nowSec(), mine);
-    await this.forEachCoin(signals, async (s) => {
-      const got = await this.inspect(s.mint);
-      const mc = marketCapOf(got.info);
-      if (mc > cfg.maxMarketCap) return;
-      const still = confirmHolding(s, [...got.holders, ...got.traders], cfg);
-      if (still.length < 2 || (still.length < cfg.minWallets && !s.yours)) return;
-      const minutes = Math.round((nowSec() - s.lastBuy) / 60);
-      await this.emit('smart', got, {
-        symbol: s.symbol,
-        facts: { wallets: still.length, yours: s.yours, smallestBuy: Math.min(...still.map((w) => w.usd)) },
-        strength: 20 + still.length * 8 + s.yours * 10,
-        why: [
-          `${still.length} smart wallets bought and are still holding${s.yours ? ` (${s.yours} from your list)` : ''}`,
-          `${usd(s.totalUsd)} bought, newest entry ${minutes} min ago`,
-        ],
-      });
+    const signals = smartSignals([...this.trades.values()], this.config.smart, now, mine);
+    this.retire(signals, now);
+    const due = signals
+      .map((s) => ({ s, rank: this.smartRank(s, now) }))
+      .filter((d) => d.rank !== null)
+      .sort((a, b) => a.rank - b.rank || b.s.lastBuy - a.s.lastBuy)
+      .slice(0, SMART_CHECKS)
+      .map((d) => d.s);
+    await this.forEachCoin(due, (s) => this.checkSmart(s));
+    const waiting = signals.filter((s) => !this.smartChecked.has(s.mint)).length;
+    return { trades: this.trades.size, candidates: signals.length, waiting };
+  }
+
+  // The live feed only reaches back minutes. Each coin's holder list says when its smart
+  // wallets first bought, which fills in the rest of the window.
+  async sweepBackfill() {
+    const cfg = this.config.smart;
+    const rows = this.remember(await this.api.smartCoins({ max_marketcap: cfg.maxMarketCap }));
+    const due = rows.filter((r) => isMint(r.address) && num(r.smart_degen_count) >= cfg.minWallets
+      && !(num(r.market_cap) > cfg.maxMarketCap) && !obviousReject(r, this.config.safety)
+      && nowSec() - (this.backfilled.get(r.address) ?? 0) >= BACKFILL_AGAIN);
+    let positions = 0;
+    await this.forEachCoin(due, async (r) => {
+      const holders = await this.api.holders(r.address, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
+      this.backfilled.set(r.address, nowSec());
+      positions += this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec())).length;
     });
-    return { trades: this.trades.size, candidates: signals.length };
+    return { listed: rows.length, checked: due.length, positions };
   }
 
   async sweepWallets() {
     await this.forEachCoin(this.store.data.wallets, async (w) => {
       const rows = await this.api.walletActivity(w.address);
-      this.addTrades(rows.map((a) => ({
+      this.keep(rows.map((a) => ({
         transaction_hash: a.tx_hash,
         maker: w.address,
         side: a.event_type ?? a.type,
@@ -222,8 +346,14 @@ export class Scanner {
   }
 
   async sweepOutcomes() {
+    const now = nowSec();
+    const open = this.store.open(now).filter((s) => !(s.quiet && s.exited));
+    // Alerts from the last day are priced every time. Older and quietly listed coins
+    // take turns, to spare the request budget.
+    const recent = (s) => !s.quiet && now - s.at <= 25 * 3600;
+    const turns = open.filter((s) => !recent(s)).sort((a, b) => (a.priced ?? 0) - (b.priced ?? 0)).slice(0, 15);
     const prices = new Map();
-    await this.forEachCoin(this.store.open(nowSec()), async (s) => {
+    await this.forEachCoin([...open.filter(recent), ...turns], async (s) => {
       if (!prices.has(s.mint)) prices.set(s.mint, priceOf(await this.api.info(s.mint)));
       this.store.recordPrice(s, prices.get(s.mint), nowSec());
     });
@@ -293,6 +423,8 @@ export class Scanner {
   rulesChanged() {
     this.cache.clear();
     this.quietChecked.clear();
+    this.smartChecked.clear();
+    this.backfilled.clear();
     this.ranAt = {};
   }
 
@@ -341,7 +473,9 @@ export class Scanner {
     const loop = async (name) => {
       while (this.running) {
         await this.run(name);
-        await sleep(this.config.timing[name] * 1000);
+        // A history fill cut short by the request limit carries on after a minute.
+        const retry = name === 'backfill' && this.status[name]?.error;
+        await sleep((retry ? 60 : this.config.timing[name]) * 1000);
       }
     };
     for (const name of Object.keys(this.sweeps)) loop(name);

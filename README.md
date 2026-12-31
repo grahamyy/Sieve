@@ -4,7 +4,7 @@ A Solana memecoin scanner with three setups and one safety gate.
 
 | Tab | What fires it |
 | --- | --- |
-| Smart buys | 2+ smart money wallets bought in the last hour and still hold 80%+ |
+| Smart buys | 2+ smart money wallets bought in the last 36 hours and still hold 80%+. Newest first; phone alerts only for buys under an hour old |
 | .786 | $5k+ daily volume, ran 2x+, pulled back to the 0.786 retracement, and went quiet. $50k+ is highlighted and listed first |
 | New <100k | Under 3 hours old, under $100k, with real 1h volume, trades, holders and buyers |
 
@@ -44,6 +44,8 @@ Let it run a few days, then read the Results tab. Loosen or tighten one setting 
 
 - Built from GMGN's published client and docs; not yet run against the live API.
 - Smart money labels come from GMGN. "Learn wallets" adds your own.
+- GMGN's live smart-money feed only reaches back minutes. Sieve saves it in `trades.jsonl` and fills
+  older buys from the holder lists of the 100 coins with the most smart wallets, so some can be missed.
 - Block-zero and holder checks look at the top 100 wallets, and timestamps are to the second.
 - Passing every filter does not make a coin safe. Most memecoins lose money.
 

@@ -8,6 +8,7 @@ import { assess } from '../src/safety.js';
 import { smartSignals, analyzeRetrace, freshMisses, freshStats, retraceCandidate } from '../src/lanes.js';
 import { Gmgn, Limiter, unwrap } from '../src/gmgn.js';
 import { Store } from '../src/store.js';
+import { TradeLog } from '../src/tradelog.js';
 import { isMint } from '../src/util.js';
 import { Scanner } from '../src/scanner.js';
 import { startFake, fakeData, MINTS } from './fake-gmgn.js';
@@ -124,6 +125,63 @@ test('full sweep against the pretend API: right alerts, bundled coin blocked', a
     fake.server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('36 hours of smart buys: filled in from holders, kept on disk, dropped once sold', async () => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  try {
+    const store = new Store(join(dir, 'state.json'));
+    const api = new Gmgn({ apiKey: 'test-key', host: fake.url, limiter: new Limiter(1000, 1000) });
+    const sent = [];
+    const tradeLog = new TradeLog(join(dir, 'trades.jsonl'));
+    const make = () => new Scanner({ api, store, config: CONFIG, notify: async (s) => sent.push(s), tradeLog });
+    const scanner = make();
+    await scanner.sweepBackfill();
+    const counts = await scanner.sweepSmart();
+    assert.equal(counts.waiting, 0);
+
+    const older = store.data.signals.find((s) => s.symbol === 'SAMPLE-F');
+    assert.equal(older.quiet, true);
+    assert.ok(Math.abs(Date.now() / 1000 - older.lastBuy - 20 * 3600) < 60);
+    assert.deepEqual(sent.map((s) => s.symbol), ['SAMPLE-A'], 'a 20-hour-old buy is listed without a phone alert');
+
+    // A restart keeps the history.
+    const again = make();
+    assert.equal(again.trades.size, scanner.trades.size);
+    const signals = smartSignals([...again.trades.values()], CONFIG.smart, Math.floor(Date.now() / 1000));
+    assert.ok(signals.some((s) => s.mint === MINTS.older));
+
+    // Reading the positions again replaces them rather than counting the buys twice.
+    again.backfilled.clear();
+    await again.sweepBackfill();
+    assert.equal(again.trades.size, scanner.trades.size);
+
+    // Two of the three sell: the card comes off the list.
+    const now = Math.floor(Date.now() / 1000) + 5;
+    again.keep([1, 2].map((i) => ({ transaction_hash: `sell${i}`, maker: `Early${i}`, side: 'sell', base_address: MINTS.older, token_amount: 1000, timestamp: now })));
+    await again.sweepSmart();
+    assert.equal(older.exited, true);
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a quietly listed coin alerts once when a wallet buys again', () => {
+  const store = new Store(join(tmpdir(), `sieve-quiet-${process.pid}.json`));
+  const sig = { lane: 'smart', mint: MINTS.older, price: 1, lastBuy: 100 };
+  assert.equal(store.addSignal({ ...sig, quiet: true }, 10_000, 129_600), true);
+  assert.equal(store.addSignal({ ...sig, quiet: true }, 40_000, 129_600), false);
+  assert.equal(store.data.signals.length, 1);
+  assert.equal(store.addSignal({ ...sig, price: 2, lastBuy: 49_900, quiet: false }, 50_000, 129_600), true);
+  assert.equal(store.data.signals[0].entry, 2);
+  assert.equal(store.addSignal({ ...sig, price: 3, lastBuy: 49_900, quiet: false }, 50_100, 129_600), false);
+});
+
+test('the window is entered in hours and limits are explained', () => {
+  assert.deepEqual(mergeRules(CONFIG, {}, { 'smart.windowMin': 24 * 60 }).changed, { 'smart.windowMin': 1440 });
+  assert.match(mergeRules(CONFIG, {}, { 'smart.windowMin': 36 * 60 * 60 }).errors[0], /enter 0\.25 to 72 hours/);
 });
 
 test('volume floor is 5k, and a 50k+ highlight sticks', () => {

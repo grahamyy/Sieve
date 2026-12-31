@@ -20,7 +20,7 @@ export const CONFIG = {
     minLiquidityUsd: 10_000,    // skipped while still on the bonding curve
   },
   smart: {
-    windowMin: 60,              // look at buys from the last hour
+    windowMin: 36 * 60,         // look at buys from the last 36 hours
     minWallets: 2,              // distinct smart wallets still holding
     minBuyUsd: 100,
     minHoldFraction: 0.8,       // kept at least 80% of what they bought
@@ -56,6 +56,7 @@ export const CONFIG = {
     fresh: 30,
     retrace: 180,
     wallets: 120,
+    backfill: 900,
     outcomes: 120,
   },
 };
