@@ -1,0 +1,162 @@
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
+import { CONFIG, EXAMPLE_WINNERS } from './config.js';
+import { loadEnv, makeApi } from './src/env.js';
+import { Store } from './src/store.js';
+import { Scanner } from './src/scanner.js';
+import { makeNotifier } from './src/notify.js';
+import { makeAuth, loginPage, setupPage, lockedPage } from './src/web.js';
+import { keyLink } from './src/keylink.js';
+import { ASSETS } from './src/assets.js';
+import { isMint } from './src/util.js';
+
+const root = (p) => fileURLToPath(new URL(p, import.meta.url));
+loadEnv(root('./.env'));
+
+const PASSWORD = process.env.APP_PASSWORD;
+const HOSTED = Boolean(process.env.RAILWAY_PROJECT_ID);
+// Opt-in only: no sign-in, so anyone who has the web address can view the scanner.
+const OPEN = HOSTED && !PASSWORD && process.env.OPEN_ACCESS === 'true';
+// Hosted without a good password (and not opted in): show setup steps and nothing else.
+const LOCKED = HOSTED && !OPEN && !(PASSWORD?.length >= 10);
+const HOST = process.env.HOST || (PASSWORD || HOSTED ? '0.0.0.0' : '127.0.0.1');
+const PORT = Number(process.env.PORT) || 8787;
+const LOCAL = HOST === '127.0.0.1' || HOST === 'localhost';
+const die = (message) => { console.error(message); process.exit(1); };
+if (!LOCKED && !OPEN && !LOCAL && !PASSWORD) die('Set APP_PASSWORD before exposing the scanner beyond this computer.');
+if (!LOCKED && !OPEN && !LOCAL && PASSWORD.length < 10) die('APP_PASSWORD needs at least 10 characters.');
+
+// A Railway volume, if attached, keeps history across restarts.
+const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+const store = new Store(process.env.STATE_FILE || (volume ? join(volume, 'state.json') : root('./data/state.json')));
+const auth = makeAuth(PASSWORD);
+// Hosted alerts work without another setting: the ntfy topic comes from the secret API key.
+const key = process.env.GMGN_API_KEY;
+if (HOSTED && key && !process.env.NTFY_TOPIC) {
+  process.env.NTFY_TOPIC = `sieve-${createHmac('sha256', key).update('ntfy-topic').digest('hex').slice(0, 20)}`;
+}
+const notifier = makeNotifier();
+const scanner = key && !LOCKED
+  ? new Scanner({ api: makeApi(), store, config: CONFIG, notify: notifier.signal })
+  : null;
+const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
+
+// Needed before sign-in so the iPhone can show the home screen icon.
+const PUBLIC = {
+  '/manifest.webmanifest': 'application/manifest+json',
+  '/icon-180.png': 'image/png',
+  '/icon-512.png': 'image/png',
+};
+
+function send(res, code, body, type = 'application/json', headers = {}) {
+  res.writeHead(code, {
+    'Content-Type': type,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    ...headers,
+  });
+  res.end(type === 'application/json' ? JSON.stringify(body) : body);
+}
+const html = (res, code, body) => send(res, code, body, 'text/html; charset=utf-8');
+
+async function readBody(req) {
+  let raw = '';
+  for await (const chunk of req) {
+    raw += chunk;
+    if (raw.length > 10_000) throw new Error('Request too large');
+  }
+  return raw;
+}
+
+// On an open page strangers can press buttons too, so cap how often they work.
+const recent = {};
+function allowed(name, max, windowMs) {
+  if (!OPEN) return true;
+  const now = Date.now();
+  recent[name] = (recent[name] || []).filter((t) => now - t < windowMs);
+  if (recent[name].length >= max) return false;
+  recent[name].push(now);
+  return true;
+}
+
+async function handle(req, res) {
+  // Without a password, only answer to this computer's own name (blocks DNS rebinding).
+  if (!PASSWORD && !HOSTED && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) {
+    return send(res, 403, { error: 'Open this as localhost' });
+  }
+  const { pathname } = new URL(req.url, 'http://x');
+  const get = req.method === 'GET';
+  if (get && pathname === '/favicon.ico') return send(res, 200, ASSETS['icon-180.png'], 'image/png');
+  if (get && Object.hasOwn(PUBLIC, pathname)) return send(res, 200, ASSETS[pathname.slice(1)], PUBLIC[pathname]);
+
+  if (LOCKED) {
+    return get && pathname === '/' ? html(res, 200, setup) : send(res, 401, { error: 'Locked until APP_PASSWORD is set' });
+  }
+
+  if (req.method === 'POST' && pathname === '/login') {
+    const given = new URLSearchParams(await readBody(req)).get('password') || '';
+    const r = auth.login(given, req.headers['x-forwarded-proto'] === 'https');
+    if (r.status !== 303) return html(res, r.status, loginPage(r.message));
+    return send(res, 303, '', 'text/plain', { Location: '/', ...(r.cookie && { 'Set-Cookie': r.cookie }) });
+  }
+  if (!auth.signedIn(req)) {
+    return get && pathname === '/' ? html(res, 200, loginPage()) : send(res, 401, { error: 'Sign in again' });
+  }
+
+  if (get && pathname === '/') return html(res, 200, setup ?? ASSETS['index.html']);
+  if (!scanner) return send(res, 503, { error: 'Add your GMGN API key first' });
+
+  if (get && pathname === '/api/state') {
+    return send(res, 200, {
+      signals: store.data.signals.slice(0, 200),
+      scoreboard: store.scoreboard(),
+      wallets: store.data.wallets,
+      status: scanner.status,
+      examples: EXAMPLE_WINNERS,
+      volume: { high: CONFIG.retrace.highVolume24h, min: CONFIG.retrace.minVolume24h },
+      // Anyone who knows the topic can push messages to your phone: never show it on an open page.
+      alerts: { ...notifier.channels, topic: OPEN ? undefined : process.env.NTFY_TOPIC },
+      open: OPEN,
+    });
+  }
+  // JSON-only POSTs: other websites cannot send these without permission.
+  if (req.method === 'POST' && req.headers['content-type']?.startsWith('application/json')) {
+    const body = JSON.parse(await readBody(req) || '{}');
+    if (pathname === '/api/check') {
+      if (!isMint(body.address)) return send(res, 400, { error: 'That is not a Solana token address' });
+      if (!allowed('check', 30, 600_000)) return send(res, 429, { error: 'Too many checks. Wait a few minutes.' });
+      return send(res, 200, await scanner.explain(body.address));
+    }
+    if (pathname === '/api/learn') {
+      if (OPEN) return send(res, 403, { error: 'Changing watched wallets needs a password' });
+      const mints = (Array.isArray(body.addresses) ? body.addresses : []).filter(isMint).slice(0, 20);
+      if (mints.length < 2) return send(res, 400, { error: 'Need at least 2 winning coins' });
+      return send(res, 200, { wallets: await scanner.learnWallets(mints) });
+    }
+    if (pathname === '/api/test-alert') {
+      if (!allowed('alert', 1, 60_000)) return send(res, 429, { error: 'Wait a minute' });
+      return send(res, 200, { ok: await notifier.send('Sieve test', 'Alerts are working.') });
+    }
+  }
+  send(res, 404, { error: 'Not found' });
+}
+
+createServer((req, res) => handle(req, res).catch((e) => {
+  console.error(e.message);
+  send(res, 500, { error: e.message });
+})).listen(PORT, HOST, () => {
+  console.log(`Sieve running on port ${PORT}`);
+  if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
+  scanner.start();
+  // The open page cannot show or change these, so report one and learn the other here.
+  if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
+  if (OPEN && !store.data.wallets.length) {
+    scanner.learnWallets(EXAMPLE_WINNERS)
+      .then((w) => console.log(`Learned ${w.length} wallets from the example coins`))
+      .catch((e) => console.error(`[learn] ${e.message}`));
+  }
+});

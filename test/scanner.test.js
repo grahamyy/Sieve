@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CONFIG } from '../config.js';
+import { assess } from '../src/safety.js';
+import { smartSignals, analyzeRetrace, freshMisses, freshStats, retraceCandidate } from '../src/lanes.js';
+import { Gmgn, Limiter, unwrap } from '../src/gmgn.js';
+import { Store } from '../src/store.js';
+import { isMint } from '../src/util.js';
+import { Scanner } from '../src/scanner.js';
+import { startFake, fakeData, MINTS } from './fake-gmgn.js';
+
+const q = (address) => new URLSearchParams({ address });
+const inputs = (mint) => ({
+  mint,
+  info: fakeData('/v1/token/info', q(mint)),
+  security: fakeData('/v1/token/security', q(mint)),
+  holders: fakeData('/v1/market/token_top_holders', q(mint)).list,
+  traders: fakeData('/v1/market/token_top_traders', q(mint)).list,
+});
+for (const mint of Object.values(MINTS)) assert.ok(isMint(mint), `bad sample address ${mint}`);
+const fails = (over) => assess({ ...inputs(MINTS.clean), ...over }, CONFIG.safety);
+
+test('clean coin passes; the pool is not counted as a whale', () => {
+  const r = assess(inputs(MINTS.clean), CONFIG.safety);
+  assert.equal(r.verdict, 'pass', [...r.fails, ...r.unknown].join('; '));
+});
+
+test('bundled coin is rejected', () => {
+  const r = assess(inputs(MINTS.bundled), CONFIG.safety);
+  assert.equal(r.verdict, 'reject');
+  assert.match(r.fails.join(), /Bundler/);
+  assert.match(r.fails.join(), /Biggest holder/);
+});
+
+test('missing data is never treated as safe', () => {
+  assert.equal(fails({ holders: [], traders: [] }).verdict, 'unverified');
+  assert.equal(fails({ security: {}, listing: {} }).verdict, 'unverified');
+});
+
+test('a single holder over 5% is rejected', () => {
+  const x = inputs(MINTS.clean);
+  x.holders[0].amount_percentage = 0.051;
+  assert.equal(assess(x, CONFIG.safety).verdict, 'reject');
+});
+
+test('big block-zero buys are rejected, including by wallets that already sold', () => {
+  const x = inputs(MINTS.clean);
+  x.traders.push({ address: 'Sniper', addr_type: 0, buy_amount_cur: 200_000_000, amount_percentage: 0,
+    start_holding_at: x.info.creation_timestamp + 1 });
+  assert.match(assess(x, CONFIG.safety).fails.join(), /Block-zero/);
+});
+
+test('wallets funded by one source are rejected as a cluster', () => {
+  const x = inputs(MINTS.clean);
+  x.holders.slice(0, 8).forEach((h) => { h.native_transfer = { address: 'OneFunder' }; });
+  assert.match(assess(x, CONFIG.safety).fails.join(), /Same-funder/);
+});
+
+test('smart signal needs two wallets that have not sold', () => {
+  const now = 10_000;
+  const buy = (maker) => ({ maker, side: 'buy', base_address: MINTS.clean, amount_usd: 500, token_amount: 100, timestamp: now - 900 });
+  const sell = (maker, n) => ({ maker, side: 'sell', base_address: MINTS.clean, token_amount: n, timestamp: now - 100 });
+  assert.equal(smartSignals([buy('a'), buy('b')], CONFIG.smart, now).length, 1);
+  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 80)], CONFIG.smart, now).length, 0);
+  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 10)], CONFIG.smart, now).length, 1);
+  assert.equal(smartSignals([buy('a'), buy('a')], CONFIG.smart, now).length, 0);
+});
+
+test('retrace: in the zone only after a real run, pullback and volume fade', () => {
+  const candles = fakeData('/v1/market/token_kline', q(MINTS.retrace)).list;
+  const r = analyzeRetrace(candles, CONFIG.retrace);
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.retrace - 0.785) < 0.001);
+  assert.equal(analyzeRetrace(candles.slice(0, 8), CONFIG.retrace).ok, false);
+  const loud = candles.map((k) => ({ ...k, amount: '60000' }));
+  assert.equal(analyzeRetrace(loud, CONFIG.retrace).ok, false);
+});
+
+test('new lane excludes coins at or above the market cap ceiling', () => {
+  const row = fakeData('/v1/trenches', q('')).completed[0];
+  const now = Math.floor(Date.now() / 1000);
+  assert.deepEqual(freshMisses(freshStats(row, now), CONFIG.fresh), []);
+  assert.ok(freshMisses(freshStats({ ...row, usd_market_cap: 150_000 }, now), CONFIG.fresh).length);
+});
+
+test('double envelope is unwrapped and errors are raised', () => {
+  assert.deepEqual(unwrap({ code: 0, data: { rank: [1] } }), { rank: [1] });
+  assert.throws(() => unwrap({ code: 5, data: null, message: 'no' }));
+});
+
+test('full sweep against the pretend API: right alerts, bundled coin blocked', async () => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  try {
+    const store = new Store(join(dir, 'state.json'));
+    const api = new Gmgn({ apiKey: 'test-key', host: fake.url, limiter: new Limiter(1000, 1000) });
+    const sent = [];
+    const scanner = new Scanner({ api, store, config: CONFIG, notify: async (s) => sent.push(s) });
+    await scanner.sweepSmart();
+    await scanner.sweepRetrace();
+    await scanner.sweepFresh();
+    await scanner.sweepSmart(); // a repeat must not alert twice
+
+    assert.deepEqual(sent.map((s) => `${s.lane}:${s.symbol}`).sort(), ['fresh:SAMPLE-D', 'retrace:SAMPLE-C', 'retrace:SAMPLE-E', 'smart:SAMPLE-A']);
+    assert.equal(sent.find((s) => s.symbol === 'SAMPLE-C').highVolume, true);
+    assert.equal(sent.find((s) => s.symbol === 'SAMPLE-E').highVolume, false);
+    const bands = fake.seen.filter((r) => r.path === '/v1/market/rank').map((r) => `${r.query.get('min_volume')}-${r.query.get('max_volume') ?? ''}`);
+    assert.deepEqual(bands, ['50000-', '20000-50000', '5000-20000']);
+    // The bundled coin must reach the safety gate and be turned away there.
+    assert.ok(fake.seen.some((r) => r.path === '/v1/token/info' && r.query.get('address') === MINTS.bundled));
+    assert.equal(scanner.cache.get(MINTS.bundled).safety.verdict, 'reject');
+    const candle = fake.seen.find((r) => r.path === '/v1/market/token_kline');
+    assert.ok(Number(candle.query.get('from')) > 1e12, 'candle times are sent in milliseconds');
+    assert.ok(fake.seen.every((r) => r.key === 'test-key' && r.query.get('timestamp') && r.query.get('client_id')));
+
+    const wallets = await scanner.learnWallets([MINTS.clean, MINTS.retrace]);
+    assert.ok(wallets.length > 0 && wallets.every((w) => w.hits === 2 && w.address !== 'Pool'));
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('volume floor is 5k, and a 50k+ highlight sticks', () => {
+  const row = (volume) => ({ volume, market_cap: 100_000 });
+  assert.equal(retraceCandidate(row(4_999), CONFIG.retrace), false);
+  assert.equal(retraceCandidate(row(5_000), CONFIG.retrace), true);
+  const store = new Store(join(tmpdir(), `sieve-hot-${process.pid}.json`));
+  const sig = { lane: 'retrace', mint: MINTS.retrace, price: 1 };
+  store.addSignal({ ...sig, volume24h: 60_000, highVolume: true }, 1000);
+  store.addSignal({ ...sig, volume24h: 9_000, highVolume: false }, 2000);
+  assert.equal(store.data.signals[0].highVolume, true);
+  rmSync(store.file, { force: true });
+});
+
+test('outcomes are only recorded near their checkpoint', () => {
+  const store = new Store(join(tmpdir(), `sieve-none-${process.pid}.json`));
+  const s = { at: 0, entry: 1, peak: 1, trough: 1, after: {} };
+  store.recordPrice(s, 2, 3600);
+  assert.equal(s.after.h1, 1);
+  assert.equal(s.after.m15, undefined);
+});

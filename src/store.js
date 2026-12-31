@@ -1,0 +1,91 @@
+// Signals, outcomes and your wallet list, kept in one JSON file.
+import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const CHECKPOINTS = { m15: 15 * 60, h1: 3600, h6: 6 * 3600, h24: 24 * 3600 };
+const REPEAT_AFTER = 6 * 3600;
+
+export class Store {
+  constructor(file) {
+    this.file = file;
+    this.data = { signals: [], wallets: [] };
+    try {
+      this.data = { ...this.data, ...JSON.parse(readFileSync(file, 'utf8')) };
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new Error(`Cannot read ${file}: ${e.message}`);
+    }
+  }
+
+  save() {
+    mkdirSync(dirname(this.file), { recursive: true });
+    writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data));
+    renameSync(`${this.file}.tmp`, this.file);
+  }
+
+  // Returns true when this is a new alert (not a refresh of a recent one).
+  addSignal(sig, now) {
+    const old = this.data.signals.find((s) => s.lane === sig.lane && s.mint === sig.mint && now - s.at < REPEAT_AFTER);
+    if (old) {
+      if (sig.volume24h !== undefined) {
+        old.volume24h = sig.volume24h;
+        old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
+      }
+      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
+      this.save();
+      return false;
+    }
+    this.data.signals.unshift({ ...sig, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
+    this.data.signals.length = Math.min(this.data.signals.length, 2000);
+    this.save();
+    return true;
+  }
+
+  // A coin that later fails the safety gate gets flagged on its old alerts.
+  flagRug(mint, fails) {
+    let changed = false;
+    for (const s of this.data.signals) {
+      if (s.mint === mint) { s.turnedBad = fails; changed = true; }
+    }
+    if (changed) this.save();
+  }
+
+  open(now) {
+    return this.data.signals.filter((s) => s.entry > 0 && now - s.at <= CHECKPOINTS.h24 + 3600);
+  }
+
+  recordPrice(s, price, now) {
+    if (!(price > 0)) return;
+    s.lastPrice = price;
+    s.peak = Math.max(s.peak, price);
+    s.trough = Math.min(s.trough, price);
+    const age = now - s.at;
+    for (const [key, secs] of Object.entries(CHECKPOINTS)) {
+      // Only record a checkpoint if we were actually running around that time.
+      if (s.after[key] === undefined && age >= secs && age <= secs * 1.25) s.after[key] = price / s.entry - 1;
+    }
+  }
+
+  scoreboard() {
+    const median = (a) => {
+      if (!a.length) return null;
+      const s = [...a].sort((x, y) => x - y);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    };
+    return ['smart', 'retrace', 'fresh'].map((lane) => {
+      const all = this.data.signals.filter((s) => s.lane === lane && s.entry > 0);
+      const h1 = all.map((s) => s.after.h1).filter((v) => v !== undefined);
+      const h6 = all.map((s) => s.after.h6).filter((v) => v !== undefined);
+      return {
+        lane,
+        alerts: all.length,
+        measured: h1.length,
+        upAt1h: h1.length ? h1.filter((v) => v > 0).length / h1.length : null,
+        median1h: median(h1),
+        median6h: median(h6),
+        doubled: all.length ? all.filter((s) => s.peak >= s.entry * 2).length / all.length : null,
+        halved: all.length ? all.filter((s) => s.trough <= s.entry / 2).length / all.length : null,
+      };
+    });
+  }
+}

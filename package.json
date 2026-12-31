@@ -1,0 +1,13 @@
+{
+  "name": "sieve",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "start": "node server.js",
+    "check": "node check.js",
+    "keygen": "node keygen.js",
+    "test": "node --test test/*.test.js"
+  }
+}

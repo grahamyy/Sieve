@@ -1,0 +1,144 @@
+// Read-only client for GMGN OpenAPI. It never signs anything and cannot trade.
+import { randomUUID } from 'node:crypto';
+import dns from 'node:dns';
+import { sleep, nowSec } from './util.js';
+
+dns.setDefaultResultOrder('ipv4first'); // GMGN rejects IPv6
+
+const CHAIN = 'sol';
+
+// GMGN's free plan is a leaky bucket: 5 capacity, 5 weight per second.
+export class Limiter {
+  constructor(rate = 4, capacity = 5) {
+    Object.assign(this, { rate, capacity, tokens: capacity, last: Date.now(), blockedUntil: 0 });
+    this.tail = Promise.resolve();
+  }
+
+  take(weight) {
+    const turn = this.tail.then(async () => {
+      for (;;) {
+        const now = Date.now();
+        if (now < this.blockedUntil) { await sleep(this.blockedUntil - now); continue; }
+        this.tokens = Math.min(this.capacity, this.tokens + ((now - this.last) / 1000) * this.rate);
+        this.last = now;
+        if (this.tokens >= weight) { this.tokens -= weight; return; }
+        await sleep(Math.ceil(((weight - this.tokens) / this.rate) * 1000));
+      }
+    });
+    this.tail = turn.catch(() => {});
+    return turn;
+  }
+
+  block(untilMs) {
+    this.blockedUntil = Math.max(this.blockedUntil, untilMs);
+    this.tokens = 0;
+  }
+}
+
+// Some routes wrap the payload a second time in {code, data}. Peel until real.
+export function unwrap(x) {
+  while (x && typeof x === 'object' && !Array.isArray(x) && 'code' in x && 'data' in x) {
+    if (Number(x.code) !== 0) throw new Error(`GMGN error ${x.code}: ${x.message || x.error || ''}`);
+    x = x.data;
+  }
+  return x;
+}
+
+export class Gmgn {
+  constructor({ apiKey, host = 'https://openapi.gmgn.ai', limiter = new Limiter() }) {
+    this.apiKey = apiKey;
+    this.host = host;
+    this.limiter = limiter;
+  }
+
+  async request(method, path, { query = {}, body, weight = 1 } = {}) {
+    await this.limiter.take(weight);
+    const url = new URL(path, this.host);
+    for (const [k, v] of Object.entries(query)) {
+      for (const item of [].concat(v)) url.searchParams.append(k, String(item));
+    }
+    url.searchParams.set('timestamp', String(nowSec()));
+    url.searchParams.set('client_id', randomUUID());
+
+    const res = await fetch(url, {
+      method,
+      headers: { 'X-APIKEY': this.apiKey, 'Content-Type': 'application/json', 'User-Agent': 'sieve-scanner/1.0' },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = await res.text();
+    let json;
+    try { json = JSON.parse(text); } catch { throw new Error(`${path}: HTTP ${res.status} (not JSON)`); }
+
+    if (res.status === 429) {
+      // Never retry inside a cooldown: GMGN extends the ban each time.
+      const reset = Number(json.reset_at || res.headers.get('x-ratelimit-reset')) || nowSec() + 30;
+      this.limiter.block(reset * 1000 + 1000);
+      throw new Error(`Rate limited by GMGN until ${new Date(reset * 1000).toLocaleTimeString()}`);
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`GMGN refused the request (${res.status}): ${json.message || json.error || 'check API key; IPv4 only'}`);
+    }
+    if (Number(json.code) !== 0) throw new Error(`${path}: ${json.message || json.error || `code ${json.code}`}`);
+    return unwrap(json.data);
+  }
+
+  async smartTrades() {
+    const d = await this.request('GET', '/v1/user/smartmoney', { query: { chain: CHAIN, limit: 200 } });
+    return d?.list ?? [];
+  }
+
+  async topVolume(range = {}) {
+    const d = await this.request('GET', '/v1/market/rank', {
+      query: { chain: CHAIN, interval: '24h', order_by: 'volume', direction: 'desc', limit: 100, filters: ['renounced', 'frozen'], ...range },
+      weight: 3,
+    });
+    return d?.rank ?? [];
+  }
+
+  async newCoins(filters) {
+    const section = { filters: ['offchain', 'onchain'], launchpad_platform_v2: true, limit: 80, ...filters };
+    const d = await this.request('POST', '/v1/trenches', {
+      query: { chain: CHAIN },
+      body: { version: 'v2', new_creation: section, near_completion: section, completed: section },
+      weight: 2,
+    });
+    return [...(d?.new_creation ?? []), ...(d?.pump ?? d?.near_completion ?? []), ...(d?.completed ?? [])];
+  }
+
+  async candles(address, resolution, fromSec, toSec) {
+    // The API takes milliseconds here.
+    const d = await this.request('GET', '/v1/market/token_kline', {
+      query: { chain: CHAIN, address, resolution, from: fromSec * 1000, to: toSec * 1000 },
+      weight: 2,
+    });
+    return d?.list ?? [];
+  }
+
+  info(address) { return this.request('GET', '/v1/token/info', { query: { chain: CHAIN, address } }); }
+  security(address) { return this.request('GET', '/v1/token/security', { query: { chain: CHAIN, address } }); }
+
+  async holders(address, extra = {}) {
+    const d = await this.request('GET', '/v1/market/token_top_holders', {
+      query: { chain: CHAIN, address, limit: 100, order_by: 'amount_percentage', direction: 'desc', ...extra },
+      weight: 5,
+    });
+    return d?.list ?? [];
+  }
+
+  async traders(address, orderBy = 'buy_volume_cur') {
+    const d = await this.request('GET', '/v1/market/token_top_traders', {
+      query: { chain: CHAIN, address, limit: 100, order_by: orderBy, direction: 'desc' },
+      weight: 5,
+    });
+    return d?.list ?? [];
+  }
+
+  async walletActivity(wallet) {
+    const d = await this.request('GET', '/v1/user/wallet_activity', {
+      query: { chain: CHAIN, wallet_address: wallet, limit: 30, type: ['buy', 'sell'] },
+      weight: 3,
+    });
+    return d?.activities ?? [];
+  }
+}

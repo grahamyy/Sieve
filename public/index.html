@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1114">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sieve">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>Sieve</title>
+<style>
+  :root{--bg:#0d1114;--card:#161c21;--line:#27313a;--text:#e8eef2;--mute:#8b9aa6;--good:#4fd1a1;--warn:#f0b354;--bad:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+  main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 14px calc(60px + env(safe-area-inset-bottom))}
+  h1{margin:0;font-size:22px;letter-spacing:-.02em}
+  #status{color:var(--mute);font-size:12px;margin:2px 0 12px}
+  nav{display:flex;gap:6px;position:sticky;top:env(safe-area-inset-top);background:var(--bg);padding:8px 0;z-index:1}
+  nav button{flex:1;padding:9px 2px;font-size:13px}
+  button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
+  button{cursor:pointer}
+  button[aria-selected=true],.primary{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
+  input,textarea{width:100%;margin-bottom:8px;font-size:16px}
+  textarea{min-height:120px;font-family:ui-monospace,monospace}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:10px}
+  .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .sym{font-size:18px;font-weight:700;overflow-wrap:anywhere}
+  .score{font-variant-numeric:tabular-nums;font-weight:700;color:var(--good);white-space:nowrap}
+  .meta{color:var(--mute);font-size:13px}
+  ul{margin:8px 0;padding-left:18px}
+  .good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+  .acts{display:flex;gap:8px;flex-wrap:wrap}
+  .acts a,.acts button{font-size:13px;padding:6px 11px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none;background:none}
+  .card.hot{border:2px solid var(--warn);background:#201d15}
+  .badge{display:inline-block;background:var(--warn);color:var(--bg);border-radius:6px;padding:1px 7px;font-size:12px;font-weight:700;margin:4px 0}
+  .empty{color:var(--mute);padding:30px 8px;text-align:center}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+  td{padding:4px 0;border-bottom:1px solid var(--line)}
+  td+td{text-align:right;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+  <h1>Sieve</h1>
+  <div id="status">Connecting…</div>
+  <nav id="nav"></nav>
+  <section id="list"></section>
+  <section id="check" hidden>
+    <input id="addr" placeholder="Paste a token address" autocapitalize="off" autocomplete="off">
+    <div class="acts"><button class="primary" id="go">Check coin</button><button id="examples">Check my 5 examples</button></div>
+    <div id="results"></div>
+  </section>
+  <section id="score" hidden>
+    <div class="card">
+      <div class="sym">Phone alerts</div>
+      <p class="meta" id="alertState"></p>
+      <p class="meta" id="topicRow" hidden>Get them in the ntfy app: tap +, then subscribe to <b id="topic"></b></p>
+      <button id="copyTopic" hidden>Copy topic</button>
+      <button class="primary" id="testAlert">Send test alert</button>
+    </div>
+    <div id="board"></div>
+    <div class="card">
+      <div class="sym">Your smart wallets</div>
+      <p class="meta" id="learnHelp">Paste winning coins, one per line. Wallets that profited on two or more get watched.</p>
+      <textarea id="winners" spellcheck="false"></textarea>
+      <button class="primary" id="learn">Learn wallets</button>
+      <div id="wallets" class="meta"></div>
+    </div>
+  </section>
+</main>
+<script>
+const TABS = { smart: 'Smart buys', retrace: '.786', fresh: 'New <100k', check: 'Check', score: 'Results' };
+const $ = (id) => document.getElementById(id);
+let tab = 'smart', state = null, offline = false;
+
+// Token names are written by strangers, so everything goes in as text, never HTML.
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids.filter((k) => k !== null && k !== undefined));
+  return e;
+}
+const usd = (x) => x == null ? '?' : x >= 1e6 ? `$${(x / 1e6).toFixed(2)}M` : x >= 1e3 ? `$${(x / 1e3).toFixed(1)}k` : `$${x.toFixed(0)}`;
+const pct = (x) => x == null ? '–' : `${(x * 100).toFixed(Math.abs(x) < 0.1 ? 1 : 0)}%`;
+const ago = (t) => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+
+function links(mint) {
+  const copy = el('button', '', 'Copy address');
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(mint); copy.textContent = 'Copied'; }
+    catch { prompt('Token address', mint); }
+  };
+  const link = (label, href) => { const a = el('a', '', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+  return el('div', 'acts', copy,
+    link('GMGN', `https://gmgn.ai/sol/token/${encodeURIComponent(mint)}`),
+    link('Chart', `https://dexscreener.com/solana/${encodeURIComponent(mint)}`));
+}
+
+function card(s) {
+  const change = s.entry > 0 ? s.lastPrice / s.entry - 1 : null;
+  return el('div', s.highVolume ? 'card hot' : 'card',
+    el('div', 'top', el('span', 'sym', s.symbol), el('span', 'score', `${s.score}/100`)),
+    s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
+    el('div', 'meta', `${usd(s.marketCap)} · alerted ${ago(s.at)} · since alert `,
+      el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', pct(change))),
+    s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
+    el('ul', '', ...s.why.map((w) => el('li', '', w))),
+    ...(s.warnings || []).map((w) => el('div', 'warn', w)),
+    links(s.mint));
+}
+
+function render() {
+  $('nav').replaceChildren(...Object.entries(TABS).map(([key, label]) => {
+    const b = el('button', '', label);
+    b.setAttribute('aria-selected', key === tab);
+    b.onclick = () => { tab = key; render(); };
+    return b;
+  }));
+  $('check').hidden = tab !== 'check';
+  $('score').hidden = tab !== 'score';
+  $('list').hidden = tab === 'check' || tab === 'score';
+  if (!state) return;
+
+  if (!$('list').hidden) {
+    // Alerts from the last 6 hours come first; high volume leads within each group.
+    const rank = (s) => (Date.now() / 1000 - s.lastSeen < 21600 ? 0 : 2) + (s.highVolume ? 0 : 1);
+    const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => rank(a) - rank(b));
+    $('list').replaceChildren(...(rows.length ? rows.map(card)
+      : [el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.')]));
+  }
+  if (tab === 'score') {
+    const on = [state.alerts.ntfy && 'ntfy', state.alerts.telegram && 'Telegram'].filter(Boolean);
+    $('alertState').textContent = on.length ? `On through ${on.join(' and ')}` : 'Off. Add NTFY_TOPIC on your host to turn them on.';
+    $('topicRow').hidden = $('copyTopic').hidden = !state.alerts.topic;
+    $('winners').hidden = $('learn').hidden = $('learnHelp').hidden = Boolean(state.open);
+    $('topic').textContent = state.alerts.topic || '';
+    $('board').replaceChildren(...state.scoreboard.map((l) => {
+      const row = (k, v) => el('tr', '', el('td', '', k), el('td', '', v));
+      return el('div', 'card', el('div', 'sym', TABS[l.lane]),
+        el('table', '', row('Alerts', String(l.alerts)), row('Measured after 1h', String(l.measured)),
+          row('Up after 1h', pct(l.upAt1h)), row('Typical change, 1h', pct(l.median1h)),
+          row('Typical change, 6h', pct(l.median6h)), row('Seen at 2x or more', pct(l.doubled)),
+          row('Seen down 50% or more', pct(l.halved))));
+    }));
+    if (!$('winners').value) $('winners').value = state.examples.join('\n');
+    $('wallets').replaceChildren(el('p', '', `${state.wallets.length} wallets watched`),
+      ...state.wallets.map((w) => el('div', '', `${w.address.slice(0, 6)}…${w.address.slice(-4)} · ${w.hits} winners · ${usd(w.profit)} profit`)));
+  }
+}
+
+async function call(path, body) {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  if (res.status === 401) location.reload();
+  const json = await res.json();
+  if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+  return json;
+}
+
+async function refresh() {
+  try {
+    state = await call('/api/state');
+    offline = false;
+  } catch { offline = true; }
+  const st = state?.status || {};
+  const errors = Object.entries(st).filter(([, v]) => v.error).map(([k, v]) => `${k}: ${v.error}`);
+  $('status').className = offline || errors.length ? 'bad' : '';
+  $('status').textContent = offline ? 'Scanner is not reachable'
+    : errors.length ? errors[0]
+    : st.smart?.okAt ? `Live · smart money checked ${ago(st.smart.okAt)}` : 'Starting first sweep…';
+  if (tab !== 'check') render();
+}
+
+async function checkCoin(address) {
+  const box = el('div', 'card', el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
+  $('results').prepend(box);
+  try {
+    const r = await call('/api/check', { address });
+    const v = r.safety.verdict;
+    const m = r.safety.metrics;
+    const rows = [['Biggest holder', m.topHolder], ['Top 10', m.top10], ['Bundler volume', m.bundlerVolume], ['Bundlers hold', m.bundlerHold],
+      ['Same-funder cluster', m.cluster], ['Block-zero buys', m.blockZero], ['Fresh wallets', m.freshRate]]
+      .map(([k, x]) => el('tr', '', el('td', '', k), el('td', '', x == null ? 'no data' : pct(x))));
+    const rt = r.retrace;
+    box.replaceChildren(...[
+      el('div', 'top', el('span', 'sym', r.symbol || address.slice(0, 6)),
+        el('span', v === 'pass' ? 'good' : v === 'reject' ? 'bad' : 'warn', v === 'pass' ? 'PASSES' : v === 'reject' ? 'REJECTED' : 'UNVERIFIED')),
+      el('div', 'meta', `${usd(r.marketCap)} · ${r.smartHolders} smart wallets among top holders`),
+      r.volume24h == null ? null : el('div', r.volume24h >= state.volume.high ? 'warn' : 'meta',
+        `24h volume ${usd(r.volume24h)}${r.volume24h >= state.volume.high ? ' ★ high' : r.volume24h < state.volume.min ? ' (too low for .786)' : ''}`),
+      ...r.safety.fails.map((f) => el('div', 'bad', f)),
+      ...r.safety.unknown.map((u) => el('div', 'warn', `No data: ${u}`)),
+      ...r.safety.warnings.map((w) => el('div', 'warn', w)),
+      el('table', '', ...rows),
+      rt ? el('p', '', `Retrace ${rt.retrace.toFixed(3)} after a ${rt.multiple.toFixed(1)}x run. Volume ${pct(rt.volumeVsPeak)} of peak. ${rt.ok ? 'In the zone.' : 'Not a setup right now.'}`) : el('p', 'meta', 'Not enough price history for a retrace.'),
+      links(address)].filter(Boolean));
+  } catch (e) {
+    box.replaceChildren(el('div', 'bad', e.message));
+  }
+}
+
+$('go').onclick = () => { const a = $('addr').value.trim(); if (a) checkCoin(a); };
+$('examples').onclick = async () => { for (const a of state?.examples || []) await checkCoin(a); };
+$('learn').onclick = async () => {
+  $('learn').disabled = true;
+  $('learn').textContent = 'Learning…';
+  try {
+    const { wallets } = await call('/api/learn', { addresses: $('winners').value.split(/\s+/).filter(Boolean) });
+    $('learn').textContent = wallets.length ? `Found ${wallets.length}` : 'No wallet appeared on two';
+    await refresh();
+  } catch (e) { $('learn').textContent = e.message; }
+  $('learn').disabled = false;
+};
+
+$('copyTopic').onclick = async () => {
+  try { await navigator.clipboard.writeText(state.alerts.topic); $('copyTopic').textContent = 'Copied'; }
+  catch { prompt('ntfy topic', state.alerts.topic); }
+};
+$('testAlert').onclick = async () => {
+  try {
+    const { ok } = await call('/api/test-alert', {});
+    $('testAlert').textContent = ok ? 'Sent' : 'Not sent: check alert settings';
+  } catch (e) { $('testAlert').textContent = e.message; }
+};
+
+render();
+refresh();
+// Stop polling while the app is in the background, catch up when it returns.
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>
