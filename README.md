@@ -4,7 +4,7 @@ A Solana memecoin scanner with three setups and one safety gate.
 
 | Tab | What fires it |
 | --- | --- |
-| Smart buys | 2+ smart money wallets bought in the last 36 hours and still hold 80%+. Newest first; phone alerts only for buys under an hour old |
+| Smart buys | A smart money wallet bought $100+ in the last 36 hours and still holds 80%+. Newest first; phone alerts need 2+ wallets and a buy under an hour old |
 | .786 | $5k+ daily volume, ran 2x+, pulled back to the 0.786 retracement, and went quiet. $50k+ is highlighted and listed first |
 | New <100k | Under 3 hours old, under $100k, with real 1h volume, trades, holders and buyers |
 

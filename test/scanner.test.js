@@ -62,14 +62,17 @@ test('wallets funded by one source are rejected as a cluster', () => {
   assert.match(assess(x, CONFIG.safety).fails.join(), /Same-funder/);
 });
 
-test('smart signal needs two wallets that have not sold', () => {
+test('smart signal counts wallets that have not sold, up to the minimum asked for', () => {
   const now = 10_000;
+  const two = { ...CONFIG.smart, minWallets: 2 };
   const buy = (maker) => ({ maker, side: 'buy', base_address: MINTS.clean, amount_usd: 500, token_amount: 100, timestamp: now - 900 });
   const sell = (maker, n) => ({ maker, side: 'sell', base_address: MINTS.clean, token_amount: n, timestamp: now - 100 });
-  assert.equal(smartSignals([buy('a'), buy('b')], CONFIG.smart, now).length, 1);
-  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 80)], CONFIG.smart, now).length, 0);
-  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 10)], CONFIG.smart, now).length, 1);
-  assert.equal(smartSignals([buy('a'), buy('a')], CONFIG.smart, now).length, 0);
+  assert.equal(smartSignals([buy('a'), buy('b')], two, now).length, 1);
+  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 80)], two, now).length, 0);
+  assert.equal(smartSignals([buy('a'), buy('b'), sell('b', 10)], two, now).length, 1);
+  assert.equal(smartSignals([buy('a'), buy('a')], two, now).length, 0);
+  assert.equal(smartSignals([buy('a')], CONFIG.smart, now).length, 1);
+  assert.equal(smartSignals([buy('a'), sell('a', 80)], CONFIG.smart, now).length, 0);
 });
 
 test('retrace: in the zone only after a real run, pullback and volume fade', () => {
@@ -157,11 +160,37 @@ test('36 hours of smart buys: filled in from holders, kept on disk, dropped once
     await again.sweepBackfill();
     assert.equal(again.trades.size, scanner.trades.size);
 
-    // Two of the three sell: the card comes off the list.
+    // While one still holds the card stays; once all three have sold it comes off.
     const now = Math.floor(Date.now() / 1000) + 5;
-    again.keep([1, 2].map((i) => ({ transaction_hash: `sell${i}`, maker: `Early${i}`, side: 'sell', base_address: MINTS.older, token_amount: 1000, timestamp: now })));
+    const sell = (i) => ({ transaction_hash: `sell${i}`, maker: `Early${i}`, side: 'sell', base_address: MINTS.older, token_amount: 1000, timestamp: now });
+    again.keep([sell(1), sell(2)]);
+    await again.sweepSmart();
+    assert.ok(!older.exited);
+    again.keep([sell(3)]);
     await again.sweepSmart();
     assert.equal(older.exited, true);
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a coin one smart wallet holds is listed without a phone alert', async () => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  try {
+    const store = new Store(join(dir, 'state.json'));
+    const api = new Gmgn({ apiKey: 'test-key', host: fake.url, limiter: new Limiter(1000, 1000) });
+    const sent = [];
+    const scanner = new Scanner({ api, store, config: CONFIG, notify: async (s) => sent.push(s) });
+    const now = Math.floor(Date.now() / 1000);
+    scanner.keep([{ transaction_hash: 'solo', maker: 'Solo', side: 'buy', base_address: MINTS.older, amount_usd: 500, token_amount: 100, timestamp: now - 900 }]);
+    await scanner.sweepSmart();
+    const card = store.data.signals.find((s) => s.mint === MINTS.older);
+    assert.equal(card.facts.wallets, 1);
+    assert.match(card.why[0], /^1 smart wallet bought and is still holding/);
+    assert.equal(card.quiet, true);
+    assert.ok(!sent.some((s) => s.mint === MINTS.older));
   } finally {
     fake.server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -263,7 +292,7 @@ test('every filter field points at a real setting', () => {
 test('rules are validated, and going back to a default removes the change', () => {
   const set = mergeRules(CONFIG, {}, { 'fresh.maxMarketCap': 250_000, 'smart.minWallets': 3.4, 'made.up': 1 });
   assert.deepEqual(set, { changed: { 'fresh.maxMarketCap': 250_000, 'smart.minWallets': 3 }, errors: [] });
-  assert.deepEqual(mergeRules(CONFIG, set.changed, { 'smart.minWallets': 2 }).changed, { 'fresh.maxMarketCap': 250_000 });
+  assert.deepEqual(mergeRules(CONFIG, set.changed, { 'smart.minWallets': 1 }).changed, { 'fresh.maxMarketCap': 250_000 });
   assert.ok(mergeRules(CONFIG, {}, { 'safety.maxSingleHolder': 7 }).errors.length);
   assert.ok(mergeRules(CONFIG, {}, { 'safety.maxTop10': '0.5' }).errors.length);
   assert.ok(mergeRules(CONFIG, {}, { 'retrace.zoneLow': 0.9 }).errors.length, 'zone low above zone high');

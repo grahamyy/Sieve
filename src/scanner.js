@@ -17,6 +17,7 @@ const SMART_CHECKS = 4;
 const RECHECK = { changed: 2 * 60, listed: 20 * 60, other: 2 * 3600 };
 const BACKFILL_AGAIN = 2 * 3600;
 const PUSH_IF_BOUGHT_WITHIN = 3600; // older buys are listed without a phone alert
+const PUSH_MIN_WALLETS = 2; // so are coins only one smart wallet holds
 const walletsKey = (s) => `${s.wallets.length}:${s.lastBuy}`;
 const slimTrade = (t) => ({
   transaction_hash: t.transaction_hash || t.tx_hash, maker: t.maker, side: t.side, base_address: t.base_address,
@@ -203,28 +204,23 @@ export class Scanner {
     }
     if (marketCapOf(got.info) > cfg.maxMarketCap) return;
     const still = confirmHolding(s, [...got.holders, ...got.traders], cfg);
-    if (still.length < 2 || (still.length < cfg.minWallets && !s.yours)) return this.store.setExited(s.mint);
+    // One of your own wallets plus one other counts even if the minimum is higher.
+    if (still.length < cfg.minWallets && !(s.yours && still.length >= 2)) return this.store.setExited(s.mint);
     const bought = still.reduce((a, w) => a + w.usd, 0);
     mark.ok = await this.emit('smart', got, {
       symbol: s.symbol,
       facts: { wallets: still.length, yours: s.yours, smallestBuy: Math.min(...still.map((w) => w.usd)) },
-      extra: { lastBuy: s.lastBuy, quiet: nowSec() - s.lastBuy > PUSH_IF_BOUGHT_WITHIN },
+      extra: { lastBuy: s.lastBuy, quiet: still.length < PUSH_MIN_WALLETS || nowSec() - s.lastBuy > PUSH_IF_BOUGHT_WITHIN },
       strength: 20 + still.length * 8 + s.yours * 10,
       why: [
-        `${still.length} smart wallets bought and are still holding${s.yours ? ` (${s.yours} from your list)` : ''}`,
-        `${usd(bought)} bought by them in the last ${+(cfg.windowMin / 60).toFixed(1)}h`,
+        `${still.length === 1 ? '1 smart wallet bought and is' : `${still.length} smart wallets bought and are`} still holding${s.yours ? ` (${s.yours} from your list)` : ''}`,
+        `${usd(bought)} bought in the last ${+(cfg.windowMin / 60).toFixed(1)}h`,
       ],
     });
   }
 
   async sweepSmart() {
-    const feed = await this.api.smartTrades();
-    if (feed.length && !this.sampledTrade) {
-      this.sampledTrade = true;
-      const used = ['side', 'amount_usd', 'cost_usd', 'token_amount', 'base_amount', 'timestamp'];
-      console.log(`[smart] sample ${JSON.stringify(Object.fromEntries(used.map((k) => [k, feed[0][k] ?? null])))} fields=${Object.keys(feed[0]).join(',')}`);
-    }
-    this.keep(feed.map(slimTrade));
+    this.keep((await this.api.smartTrades()).map(slimTrade));
     const now = nowSec();
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
     const funnel = {};
@@ -253,13 +249,6 @@ export class Scanner {
     await this.forEachCoin(due, async (r) => {
       const holders = await this.api.holders(r.address, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
       this.backfilled.set(r.address, nowSec());
-      if (holders.length && !this.sampled) {
-        // The shape of one holder row, so a changed field name shows up in the logs.
-        this.sampled = true;
-        const h = holders[0];
-        const used = ['start_holding_at', 'end_holding_at', 'buy_volume_cur', 'buy_amount_cur', 'sell_amount_percentage', 'addr_type'];
-        console.log(`[backfill] sample ${JSON.stringify(Object.fromEntries(used.map((k) => [k, h[k] ?? null])))} fields=${Object.keys(h).join(',')}`);
-      }
       for (const h of holders) {
         seen.rows += 1;
         if (!(toSec(num(h.start_holding_at)) >= nowSec() - cfg.windowMin * 60)) continue;
@@ -269,12 +258,6 @@ export class Scanner {
       this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec()));
     });
     console.log(`[backfill] ${due.length} of ${rows.length} coins read ${JSON.stringify(seen)}`);
-    // How many coins each looser setting would put up for checking.
-    const count = (change) => smartSignals([...this.trades.values()], { ...cfg, ...change }, nowSec()).length;
-    console.log(`[backfill] coins to check ${JSON.stringify({
-      asSet: count({}), anyBuySize: count({ minBuyUsd: 0 }), halfSold: count({ minHoldFraction: 0.5 }),
-      both: count({ minBuyUsd: 0, minHoldFraction: 0.5 }),
-    })}`);
     return { listed: rows.length, checked: due.length, ...seen };
   }
 

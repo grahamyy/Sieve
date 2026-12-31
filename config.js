@@ -21,7 +21,7 @@ export const CONFIG = {
   },
   smart: {
     windowMin: 36 * 60,         // look at buys from the last 36 hours
-    minWallets: 2,              // distinct smart wallets still holding
+    minWallets: 1,              // smart wallets still holding (phone alerts need 2)
     minBuyUsd: 100,
     minHoldFraction: 0.8,       // kept at least 80% of what they bought
     minHeldMin: 5,              // and have held it at least this long

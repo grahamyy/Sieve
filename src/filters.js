@@ -6,7 +6,7 @@ const field = (section, key, label, unit, min, max, fact, op) =>
   ({ id: `${section}.${key}`, section, key, label, unit, min, max, fact, op });
 
 export const FIELDS = [
-  field('smart', 'minWallets', 'Smart wallets still holding, at least', 'wallets', 2, 20, 'wallets', 'min'),
+  field('smart', 'minWallets', 'Smart wallets still holding, at least', 'wallets', 1, 20, 'wallets', 'min'),
   field('smart', 'minBuyUsd', 'Each wallet bought at least', 'usd', 0, 100_000, 'smallestBuy', 'min'),
   field('smart', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 1_000_000_000, 'marketCap', 'max'),
   field('smart', 'windowMin', 'Look at buys from the last', 'hr', 15, 4320), // stored in minutes
