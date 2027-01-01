@@ -339,6 +339,12 @@ export class Scanner {
     const rows = await this.api.newCoins({ max_marketcap: cfg.maxMarketCap, min_marketcap: cfg.minMarketCap, min_holder_count: cfg.minHolders });
     let inspected = 0;
     const blocked = {}; // which filter turned coins away, for the logs
+    if (rows.length && !this.sampledFresh) {
+      this.sampledFresh = true;
+      const r = rows[0];
+      const like = Object.keys(r).filter((k) => /vol|swap|buy|sell|holder|cap|created|time/i.test(k));
+      console.log(`[fresh] sample ${JSON.stringify(Object.fromEntries(like.map((k) => [k, r[k]])))} fields=${Object.keys(r).join(',')}`);
+    }
     await this.forEachCoin(this.remember(rows), async (row) => {
       if (!isMint(row.address)) return;
       const s = freshStats(row, nowSec());
