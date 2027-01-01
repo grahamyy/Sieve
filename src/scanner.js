@@ -35,8 +35,8 @@ const marketCapOf = (info) => {
 };
 
 export class Scanner {
-  constructor({ api, store, config, notify = async () => {}, tradeLog }) {
-    Object.assign(this, { api, store, config, notify, tradeLog });
+  constructor({ api, store, config, notify = async () => {}, tradeLog, study }) {
+    Object.assign(this, { api, store, config, notify, tradeLog, study });
     this.trades = new Map();
     this.pairs = new Map(); // wallet:coin -> its trade keys
     this.snapped = new Map(); // wallet:coin -> when its position was last read from holders
@@ -283,7 +283,9 @@ export class Scanner {
   async retraceFor(mint) {
     const cfg = this.config.retrace;
     const now = nowSec();
-    return analyzeRetrace(await this.api.candles(mint, cfg.resolution, now - cfg.lookbackHours * 3600, now), cfg);
+    const candles = await this.api.candles(mint, cfg.resolution, now - cfg.lookbackHours * 3600, now);
+    this.study?.add(mint, candles, cfg);
+    return analyzeRetrace(candles, cfg);
   }
 
   // GMGN returns at most 100 coins per request. Asking only for the top 100 by

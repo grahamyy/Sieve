@@ -13,6 +13,7 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
+import { Study } from './src/study.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -47,7 +48,7 @@ const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')) })
+  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study.jsonl')) })
   : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
@@ -146,6 +147,13 @@ async function handle(req, res) {
     // The list can be long and the page asks every few seconds, so it is compressed.
     if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, data);
     return send(res, 200, gzipSync(JSON.stringify(data)), 'application/json', { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+  }
+  // Backtest of past charts. ?zone=1 keeps hours inside your retrace zone, ?live=1 hours after Sieve first saw the coin.
+  if (get && pathname === '/api/study') {
+    const zone = searchParams.get('zone'), liveOnly = searchParams.get('live');
+    const part = searchParams.get('part');
+    const got = scanner.study.summary((s) => (!zone || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
+    return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');

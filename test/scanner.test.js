@@ -414,3 +414,17 @@ test('chart candles are tidy, shared between viewers and can be refused', async 
   assert.equal(signal.supply, 1_000_000_000);
   assert.ok(signal.levels.high > signal.levels.fib && signal.levels.fib > signal.levels.low);
 });
+
+test('backtest replays past hours and scores what came next', async () => {
+  const { replay, summarize } = await import('../src/study.js');
+  const start = 1_700_000_000 - (1_700_000_000 % 3600);
+  // Runs 1 -> 5, fades to 1.9, then doubles.
+  const closes = [1, 1, 1, 1, 1.5, 2, 3, 4, 5, 4.5, 4, 3.5, 3, 2.6, 2.3, 2.1, 2, 1.95, 1.9, 1.9, 1.9, ...Array(30).fill(3.9)];
+  const candles = closes.map((c, i) => ({ time: (start + i * 900) * 1000, open: String(c), close: String(c), high: String(c), low: String(c), amount: String(i < 9 ? 60_000 : 3_000) }));
+  const samples = replay(candles, CONFIG.retrace);
+  const inZone = samples.filter((s) => s.ok);
+  assert.ok(inZone.length >= 1 && inZone.every((s) => s.good === 1 && s.f6 > 0.9), 'the fade to the zone is followed by the double');
+  assert.ok(samples.every((s) => s.t % 3600 === 0 && s.t + 6 * 3600 <= start + (closes.length - 1) * 900), 'only finished hours are scored');
+  const sum = summarize(samples.map((s) => ({ mint: 'x', ...s })));
+  assert.equal(sum.tables.ok[1].n, inZone.length);
+});
