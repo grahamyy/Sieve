@@ -91,7 +91,7 @@ export class Scanner {
     else {
       holders = await this.api.holders(mint);
       traders = await this.api.traders(mint);
-      if (this.tradeLog !== undefined || this.trades.size) this.keepHolds(mint, holders);
+      this.keepHolds(mint, [...holders, ...traders]); // the holder row comes first, so it wins where a wallet is in both
     }
     const safeties = partial ? early : judge({ mint, info, security, listing: row, holders, traders });
     const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safeties, partial, social: socialOf(info, row, holders) };
@@ -309,8 +309,9 @@ export class Scanner {
     const alerted = [...new Set(this.leaving(signals, now).filter((s) => !s.quiet).map((s) => s.mint))];
     const unread = alerted.filter((mint) => now - (this.holdRead.get(mint) ?? 0) > HOLD_READ_AGAIN);
     for (const mint of unread.slice(0, 3)) {
-      this.holdRead.set(mint, now);
-      this.keep(snapshotTrades(mint, undefined, await this.api.holders(mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' }), nowSec()));
+      const rows = await this.api.holders(mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
+      this.holdRead.set(mint, now); // only a read that came back counts
+      this.keep(snapshotTrades(mint, undefined, rows, nowSec()));
     }
     if (unread.length) signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
     // After a restart the history is incomplete until the first fill, so nothing is retired
@@ -496,7 +497,7 @@ export class Scanner {
       const is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
       // Alerted before it had a pool (or by an older version): the first pool size seen is the baseline.
       // While the coin has no pool there is nothing to measure: the first pool seen after it moves is the baseline.
-      if (!info || noPoolYet(info)) { if (!s.pooled) Object.assign(s, { liq0: undefined, liqPrice: undefined }); return; }
+      if (!info || noPoolYet(info)) { if (!s.pooled) Object.assign(s, { liq0: undefined, liqPrice: undefined, drained: undefined }); return; }
       s.pooled = true;
       if (!(s.liq0 > 0) && is > 0 && price > 0) Object.assign(s, { liq0: is, liqPrice: price });
       const was = s.liq0, from = s.liqPrice ?? s.entry;
