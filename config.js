@@ -17,6 +17,7 @@ export const CONFIG = {
     maxInsiderHold: 0.15,
     maxDevHold: 0.05,
     maxSellTax: 0.05,
+    maxSniperHold: 0.25,        // supply still held by launch snipers
     minLiquidityUsd: 10_000,    // skipped while still on the bonding curve
   },
   smart: {
@@ -26,6 +27,8 @@ export const CONFIG = {
     minHoldFraction: 0.8,       // kept at least 80% of what they bought
     minHeldMin: 5,              // and have held it at least this long
     maxMarketCap: 2_000_000,
+    minKols: 0,                 // well-known (KOL) wallets among the holders
+    maxSocialFlags: 10,         // social red flags (recycled X account, copied logo...)
   },
   retrace: {
     level: 0.786,
@@ -41,6 +44,11 @@ export const CONFIG = {
     maxMarketCap: 5_000_000,
     lookbackHours: 48,
     resolution: '15m',
+    minSinceHighMin: 60,        // the high must be at least this old
+    maxSinceHighHours: 40,      // and no older than this
+    minFloorAgeMin: 30,         // the low since the high must have held this long (it has stopped falling)
+    minKols: 0,
+    maxSocialFlags: 10,
   },
   fresh: {
     minMarketCap: 8_000,
@@ -50,6 +58,9 @@ export const CONFIG = {
     minSwaps1h: 150,
     minHolders: 100,
     minBuyShare: 0.52,          // buys / (buys + sells)
+    maxBuyShare: 0.92,          // almost nobody selling can mean nobody is able to
+    minKols: 0,
+    maxSocialFlags: 10,
   },
   check: {},                    // the Check tab has no scan filters, only safety limits
   timing: {                     // seconds between sweeps
@@ -66,6 +77,9 @@ export const CONFIG = {
 // filters leaves the others alone.
 export const PAGES = ['smart', 'retrace', 'fresh', 'check'];
 for (const page of PAGES) CONFIG[page].safety = { ...CONFIG.safety };
+// Coins a few hours old are always more concentrated and full of new wallets, so the
+// New screen starts looser on those four. What insiders still hold stays as strict.
+Object.assign(CONFIG.fresh.safety, { maxTop10: 0.40, maxBundlerVolume: 0.40, maxFreshRate: 0.40, maxBlockZeroTotal: 0.20 });
 
 export const EXAMPLE_WINNERS = [
   '6tnF34oy1V414TLG5ESR7k1JpfVVgtUe2BgCVFh2rKgR',

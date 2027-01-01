@@ -37,11 +37,13 @@ export function makeNotifier(env = process.env) {
     return sent.length > 0 && sent.every(Boolean);
   }
 
-  const signal = (sig) => send(
+  const signal = (sig) => (sig.exit ? send(
+    `Smart wallets sold: ${sig.symbol}`, `${sig.why.join('\n')}\n${sig.mint}`, `https://gmgn.ai/sol/token/${sig.mint}`,
+  ) : send(
     `${sig.highVolume ? '\u2B50 HIGH VOLUME ' : ''}${LANES[sig.lane]}: ${sig.symbol} (${sig.score}/100) ${usd(sig.marketCap)}`,
     `${sig.why.join('\n')}\n${sig.mint}`,
     `https://gmgn.ai/sol/token/${sig.mint}`,
-  );
+  ));
 
   return { channels: { ntfy: Boolean(topic), telegram: Boolean(telegram) }, send, signal };
 }

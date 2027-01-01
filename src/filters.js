@@ -20,7 +20,15 @@ const SAFETY = [
   ['maxFreshHold', 'Fresh wallets hold', 'pct', 0, 1, 'freshHold', 'max'],
   ['maxDevHold', 'Dev holds', 'pct', 0, 1, 'devHold', 'max'],
   ['maxInsiderHold', 'Suspected insiders hold', 'pct', 0, 1, 'insiderHold', 'max'],
+  ['maxSniperHold', 'Snipers still hold', 'pct', 0, 1, 'sniperHold', 'max'],
+  ['maxRugRatio', 'Rug score', 'pct', 0, 1],
+  ['maxRatTrader', 'Insider share of trading', 'pct', 0, 1],
+  ['maxSellTax', 'Sell tax', 'pct', 0, 1],
   ['minLiquidityUsd', 'Liquidity at least', 'usd', 0, 10_000_000, 'liquidity', 'min'],
+];
+const SOCIAL = (page) => [
+  field(page, 'minKols', 'Well-known wallets holding, at least', 'count', 0, 50, 'kols', 'min'),
+  field(page, 'maxSocialFlags', 'Social red flags, at most', 'count', 0, 10, 'socialFlags', 'max'),
 ];
 
 export const FIELDS = [
@@ -30,6 +38,7 @@ export const FIELDS = [
   field('smart', 'windowMin', 'Look at buys from the last', 'hr', 15, 4320), // stored in minutes
   field('smart', 'minHeldMin', 'Held for at least', 'min', 0, 120),
   field('smart', 'minHoldFraction', 'Still holding at least', 'pct', 0.1, 1),
+  ...SOCIAL('smart'),
 
   field('retrace', 'zoneLow', 'Retrace zone from', 'fib', 0.3, 0.99, 'retrace', 'min'),
   field('retrace', 'zoneHigh', 'Retrace zone to', 'fib', 0.3, 0.99, 'retrace', 'max'),
@@ -39,6 +48,10 @@ export const FIELDS = [
   field('retrace', 'maxVolumeVsPeak', 'Volume now vs its peak, at most', 'pct', 0.01, 1, 'volumeVsPeak', 'max'),
   field('retrace', 'minMarketCap', 'Market cap at least', 'usd', 0, 1_000_000_000, 'marketCap', 'min'),
   field('retrace', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 1_000_000_000, 'marketCap', 'max'),
+  field('retrace', 'minSinceHighMin', 'High is at least this old', 'min', 0, 2880, 'sinceHigh', 'min'),
+  field('retrace', 'maxSinceHighHours', 'High is at most this old', 'hours', 1, 48),
+  field('retrace', 'minFloorAgeMin', 'Low has held for at least', 'min', 0, 720, 'floorAge', 'min'),
+  ...SOCIAL('retrace'),
 
   field('fresh', 'minMarketCap', 'Market cap at least', 'usd', 0, 10_000_000, 'marketCap', 'min'),
   field('fresh', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 10_000_000, 'marketCap', 'max'),
@@ -47,6 +60,8 @@ export const FIELDS = [
   field('fresh', 'minSwaps1h', '1h trades at least', 'count', 0, 100_000, 'swaps1h', 'min'),
   field('fresh', 'minHolders', 'Holders at least', 'count', 0, 100_000, 'holders', 'min'),
   field('fresh', 'minBuyShare', 'Buys share of trades, at least', 'pct', 0, 1, 'buyShare', 'min'),
+  field('fresh', 'maxBuyShare', 'Buys share of trades, at most', 'pct', 0, 1, 'buyShare', 'max'),
+  ...SOCIAL('fresh'),
 
   ...PAGES.flatMap((page) => SAFETY.map(([key, ...rest]) =>
     ({ ...field(page, key, ...rest), id: `${page}.safety.${key}`, group: 'safety' }))),
@@ -58,7 +73,7 @@ const PAIRS = [
   ['retrace.minMarketCap', 'retrace.maxMarketCap', '.786 market cap'],
   ['fresh.minMarketCap', 'fresh.maxMarketCap', 'New coin market cap'],
 ];
-const WHOLE = new Set(['wallets', 'count', 'min', 'hr']);
+const WHOLE = new Set(['wallets', 'count', 'min', 'hr', 'hours']);
 // A limit the way the app shows it.
 const shown = (f, v) => (f.unit === 'pct' ? `${+(v * 100).toFixed(4)}%` : f.unit === 'hr' ? `${v / 60}` : String(v));
 

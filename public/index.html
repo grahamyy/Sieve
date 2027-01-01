@@ -17,6 +17,7 @@
   main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 14px calc(60px + env(safe-area-inset-bottom))}
   h1{margin:0;font-size:22px;letter-spacing:-.02em}
   #status{color:var(--mute);font-size:12px;margin:2px 0 12px}
+  #status.bad{color:var(--bg);background:var(--bad);font-size:14px;font-weight:600;padding:8px 10px;border-radius:9px}
   .head{position:sticky;top:env(safe-area-inset-top);background:var(--bg);padding:8px 0;z-index:1}
   nav{display:flex;gap:6px}
   .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px}
@@ -35,7 +36,7 @@
   .chart svg{display:block;width:100%;height:auto;margin-top:8px;font-size:10px}
   .chart .meta{margin-top:4px;font-size:12px}
   button:disabled{opacity:.6}
-  nav button{flex:1;padding:9px 2px;font-size:13px}
+  nav button{flex:1;min-width:0;min-height:44px;padding:9px 0;font-size:12.5px;white-space:nowrap}
   button,input,textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
   button{cursor:pointer}
   button[aria-selected=true],.primary{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
@@ -48,8 +49,25 @@
   .meta{color:var(--mute);font-size:13px}
   ul{margin:8px 0;padding-left:18px}
   .good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
-  .acts{display:flex;gap:8px;flex-wrap:wrap}
-  .acts a,.acts button{font-size:13px;padding:6px 11px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none;background:none}
+  .acts{display:flex;gap:6px;margin-top:8px}
+  .acts a,.acts button{flex:1;min-width:0;min-height:44px;display:flex;align-items:center;justify-content:center;font-size:13px;padding:0 4px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none;background:none;white-space:nowrap}
+  .acts .primary{background:var(--text);color:var(--bg)}
+  .chips{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 2px}
+  .chip{font-size:12px;padding:2px 7px;border:1px solid var(--line);border-radius:6px;color:var(--mute);white-space:nowrap}
+  .chip b{color:var(--text);font-weight:600}
+  .chip.near b{color:var(--warn)}
+  .tag{display:inline-block;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:11px;font-weight:700;margin:4px 4px 0 0;color:var(--mute)}
+  .tag.new{color:var(--bg);background:var(--good);border-color:var(--good)}
+  .tag.sold{color:var(--bg);background:var(--bad);border-color:var(--bad)}
+  .card.dim{opacity:.55}
+  .star{background:none;border:none;font-size:22px;line-height:1;padding:6px 8px;margin:-6px 0;min-width:44px;min-height:44px;color:var(--mute)}
+  .star.on{color:var(--warn)}
+  .divider{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin:18px 2px 0}
+  .hint{display:block;color:var(--mute);font-size:12px}
+  .rej{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .rej a{display:inline-block;min-width:44px;padding:12px 0;color:var(--text);font-weight:600;text-decoration:underline}
+  .wide{width:100%;min-height:44px;margin-top:14px}
+  .x{background:none;border:none;color:var(--mute);font-size:20px;min-width:44px;min-height:44px;margin:-10px -8px -10px 0}
   .card.hot{border:2px solid var(--warn);background:#201d15}
   .badge{display:inline-block;background:var(--warn);color:var(--bg);border-radius:6px;padding:1px 7px;font-size:12px;font-weight:700;margin:4px 0}
   .empty{color:var(--mute);padding:30px 8px;text-align:center}
@@ -67,24 +85,31 @@
     <div class="bar"><span id="age" class="meta"></span><button id="openFilters">⚙ Filters</button><button id="refresh">↻ Refresh</button></div>
   </div>
   <section id="filters" hidden></section>
+  <p id="about" class="meta" style="margin:10px 2px 0"></p>
   <section id="list"></section>
+  <section id="rejected"></section>
   <section id="check" hidden>
-    <input id="addr" placeholder="Paste a token address" autocapitalize="off" autocomplete="off">
-    <div class="acts"><button class="primary" id="go">Check coin</button><button id="examples">Check my 5 examples</button></div>
+    <input id="addr" placeholder="Paste a token address" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false">
+    <div class="acts"><button class="primary" id="go">Check coin</button><button id="paste">Paste</button><button id="examples">My 5 examples</button></div>
+    <p id="addrNote" class="bad" style="margin:8px 0 0"></p>
+    <p class="meta" style="margin:8px 0 0">Coins you star on any screen are kept here.</p>
     <div id="results"></div>
   </section>
   <section id="score" hidden>
     <div class="card">
       <div class="sym">Phone alerts</div>
       <p class="meta" id="alertState"></p>
+      <p class="meta" id="topicHelp" hidden>Your alert topic is private, so it is not shown on this open page. It is printed in your Railway logs on the line starting “ntfy topic”. In the ntfy app tap +, then subscribe to that topic.</p>
       <p class="meta" id="topicRow" hidden>Get them in the ntfy app: tap +, then subscribe to <b id="topic"></b></p>
       <button id="copyTopic" hidden>Copy topic</button>
       <button class="primary" id="testAlert">Send test alert</button>
     </div>
     <div id="board"></div>
+    <div class="card"><div class="sym">Recent alerts and how they did</div><div id="past" class="meta"></div></div>
     <div class="card">
       <div class="sym">Your smart wallets</div>
       <p class="meta" id="learnHelp">Paste winning coins, one per line. Wallets that profited on two or more get watched.</p>
+      <p class="meta" id="learnOff" hidden>Adding winning coins by hand is switched off while the app has no password. Sieve has learned these wallets from your example coins.</p>
       <textarea id="winners" spellcheck="false"></textarea>
       <button class="primary" id="learn">Learn wallets</button>
       <div id="wallets" class="meta"></div>
@@ -92,9 +117,16 @@
   </section>
 </main>
 <script>
-const TABS = { smart: 'Smart buys', retrace: '.786', fresh: 'New <100k', check: 'Check', score: 'Results' };
+const TABS = { best: 'Best', smart: 'Smart', retrace: '.786', fresh: 'New', check: 'Check', score: 'Results' };
+const NAMES = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins' };
+const ABOUT = {
+  best: 'The strongest coins across all three scans right now, best score first.',
+  smart: 'Coins that smart wallets bought and still hold.',
+  retrace: 'High-volume coins that pulled back to the .786 level and have stopped falling.',
+  fresh: 'New coins under your market cap limit with real trading behind them.',
+};
 const $ = (id) => document.getElementById(id);
-let tab = 'smart', state = null, offline = false;
+let tab = 'best', state = null, offline = false, lastOk = 0;
 
 // Token names are written by strangers, so everything goes in as text, never HTML.
 function el(tag, cls, ...kids) {
@@ -105,42 +137,101 @@ function el(tag, cls, ...kids) {
 }
 const usd = (x) => x == null ? '?' : x >= 1e6 ? `$${(x / 1e6).toFixed(2)}M` : x >= 1e3 ? `$${(x / 1e3).toFixed(1)}k` : `$${x.toFixed(0)}`;
 const pct = (x) => x == null ? '–' : `${(x * 100).toFixed(Math.abs(x) < 0.1 ? 1 : 0)}%`;
-const ago = (t) => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+const ago = (t) => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : s < 129600 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
+const signed = (x) => `${x > 0 ? '+' : ''}${pct(x)}`;
 
+const anchor = (label, href) => { const a = el('a', '', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
 function links(mint, first) {
   const copy = el('button', '', 'Copy CA');
   copy.onclick = async () => {
-    try { await navigator.clipboard.writeText(mint); copy.textContent = 'Copied'; }
+    try { await navigator.clipboard.writeText(mint); copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy CA'; }, 2000); }
     catch { prompt('Token address', mint); }
   };
-  const link = (label, href) => { const a = el('a', '', label); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
   return el('div', 'acts', first, copy,
-    link('GMGN', `https://gmgn.ai/sol/token/${encodeURIComponent(mint)}`),
-    link('Dex', `https://dexscreener.com/solana/${encodeURIComponent(mint)}`));
+    anchor('GMGN', `https://gmgn.ai/sol/token/${encodeURIComponent(mint)}`),
+    anchor('Dex', `https://dexscreener.com/solana/${encodeURIComponent(mint)}`));
 }
+// Links the coin's creator supplied. The server only passes on x.com, t.me and https addresses.
+function socialLinks(so) {
+  const ok = (u, start) => typeof u === 'string' && u.startsWith(start);
+  const list = [ok(so?.x, 'https://x.com/') && anchor('X', so.x), ok(so?.tg, 'https://t.me/') && anchor('Telegram', so.tg), ok(so?.web, 'https://') && anchor('Website', so.web)].filter(Boolean);
+  return list.length ? el('div', 'acts', ...list) : null;
+}
+
+// Coins you starred. They live on this phone and show on the Check tab.
+function read0(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } }
+let starred = read0('sieveStar', []);
+if (!Array.isArray(starred)) starred = [];
+function star(mint) {
+  const b = el('button', 'star', '☆');
+  const paint = () => { const on = starred.includes(mint); b.textContent = on ? '★' : '☆'; b.className = on ? 'star on' : 'star'; b.setAttribute('aria-label', on ? 'Remove from your saved coins' : 'Save this coin'); };
+  b.onclick = () => {
+    starred = starred.includes(mint) ? starred.filter((m) => m !== mint) : [mint, ...starred].slice(0, 30);
+    try { localStorage.setItem('sieveStar', JSON.stringify(starred)); } catch {}
+    paint();
+    if (!starred.includes(mint)) dropChecked(mint);
+  };
+  paint();
+  return b;
+}
+
+function chips(s) {
+  const f = s.facts || {}, rules = state.filters.rules;
+  const lim = (k) => rules[`${s.lane}.safety.${k}`];
+  const chip = (label, text, ratio) => el('span', ratio > 0.8 ? 'chip near' : 'chip', `${label} `, el('b', '', text));
+  return el('div', 'chips', ...[
+    f.volume1h != null ? chip('1h vol', usd(f.volume1h)) : s.volume24h != null ? chip('24h vol', usd(s.volume24h)) : null,
+    f.liquidity != null ? chip('Liquidity', usd(f.liquidity), lim('minLiquidityUsd') / f.liquidity) : null,
+    f.holders != null ? chip('Holders', String(f.holders)) : null,
+    f.topHolder != null ? chip('Biggest', pct(f.topHolder), f.topHolder / lim('maxSingleHolder')) : null,
+    f.top10 != null ? chip('Top 10', pct(f.top10), f.top10 / lim('maxTop10')) : null,
+    f.bundlerHold != null ? chip('Bundlers', pct(f.bundlerHold), f.bundlerHold / lim('maxBundlerHold')) : null,
+    f.freshRate != null ? chip('Fresh', pct(f.freshRate), f.freshRate / lim('maxFreshRate')) : null,
+    f.blockZero != null ? chip('Block 0', pct(f.blockZero), f.blockZero / lim('maxBlockZeroTotal')) : null,
+    f.smart ? chip('Smart', String(f.smart)) : null,
+    f.kols ? chip('Well-known', String(f.kols)) : null,
+  ].filter(Boolean));
+}
+
+const visitedAt = read0('sieveSeen', 0);
+const brokeLow = (s) => s.lane === 'retrace' && s.levels?.floor > 0 && s.lastPrice < s.levels.floor * 0.97;
+const sunk = (s) => Boolean(s.turnedBad || s.exited || brokeLow(s));
 
 // Cards are built once and then updated, so an open chart stays open through refreshes.
 const cards = new Map();
-function card(s) {
-  const key = `${s.lane}:${s.mint}:${s.at}`;
+function card(s, also = []) {
+  const key = `${also.length ? 'best' : s.lane}:${s.mint}`;
   let c = cards.get(key);
   if (!c) {
     const chart = makeChart(s.mint, s.lane);
-    const info = el('div', '');
-    c = { chart, info, root: el('div', 'card', info, links(s.mint, chart.toggle), chart.panel) };
+    const info = el('div', ''), extra = el('div', '');
+    c = { chart, info, extra, star: star(s.mint), root: el('div', 'card', info, links(s.mint, chart.toggle), extra, chart.panel) };
     cards.set(key, c);
   }
   const change = s.entry > 0 ? s.lastPrice / s.entry - 1 : null;
-  c.root.className = s.highVolume ? 'card hot' : 'card';
+  const peak = s.entry > 0 && s.peak > s.entry * 1.05 ? s.peak / s.entry - 1 : null;
+  c.root.className = `card${s.highVolume ? ' hot' : ''}${sunk(s) ? ' dim' : ''}`;
+  const tags = [
+    ...also.map((lane) => el('span', 'tag', NAMES[lane])),
+    visitedAt && s.at > visitedAt ? el('span', 'tag new', 'NEW') : null,
+    s.exited ? el('span', 'tag sold', 'SMART WALLETS SOLD') : null,
+    brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
+    s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
+  ].filter(Boolean);
   c.info.replaceChildren(...[
-    el('div', 'top', el('span', 'sym', s.symbol), el('span', 'score', `${s.score}/100`)),
+    el('div', 'top', el('span', 'sym', s.symbol), el('span', '', c.star, el('span', 'score', `${s.score}/100`))),
+    tags.length ? el('div', '', ...tags) : null,
     s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
     el('div', 'meta', `${usd(s.marketCap)} · ${s.lastBuy ? `newest buy ${ago(s.lastBuy)}` : `alerted ${ago(s.at)}`} · since ${s.quiet ? 'listed' : 'alert'} `,
-      el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', pct(change))),
+      el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', change == null ? '–' : signed(change)), peak ? ` (peak ${signed(peak)})` : ''),
     s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
     el('ul', '', ...s.why.map((w) => el('li', '', w))),
+    chips(s),
+    s.social?.line ? el('div', 'meta', `Social: ${s.social.line}`) : null,
     ...(s.warnings || []).map((w) => el('div', 'warn', w)),
   ].filter(Boolean));
+  const so = socialLinks(s.social);
+  c.extra.replaceChildren(...(so ? [so] : []));
   c.chart.set(s.supply, [
     s.levels?.fib > 0 ? ['.786', s.levels.fib, 'var(--warn)'] : null,
     s.entry > 0 ? [s.quiet ? 'listed' : 'alert', s.entry, 'var(--mute)'] : null,
@@ -153,7 +244,9 @@ function sync(parent, nodes) {
   nodes.forEach((n, i) => { if (parent.childNodes[i] !== n) parent.insertBefore(n, parent.childNodes[i] ?? null); });
   while (parent.childNodes.length > nodes.length) parent.lastChild.remove();
 }
-const emptyNote = el('div', 'empty', 'Nothing has passed every filter yet. An empty list is normal.');
+const emptyNote = el('div', 'empty', '');
+const watchNote = el('div', 'divider', 'Watching: one small buy each');
+const olderNote = el('div', 'divider', 'Earlier, or no longer a setup');
 
 // ---- Charts ----
 
@@ -286,25 +379,45 @@ function makeChart(mint, lane) {
 
 // The bar under the tabs belongs to whichever page is open.
 const LANE = { smart: 'smart', retrace: 'retrace', fresh: 'fresh', score: 'outcomes' };
+const showRejects = {};
 const busy = new Set(), note = {}, checked = new Map(), checkCharts = new Map();
 let filtering = false; // is the filter panel open?
 
 // Storage can be unavailable, so it is never required.
-const read = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
+const read = read0;
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 try { localStorage.removeItem('sieveView'); localStorage.removeItem('sieveCode'); } catch {} // left over from an older version
 
 const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', check: 'Check' };
-const UNITS = { pct: '%', usd: '$', min: 'min', hr: 'hours', x: 'x', fib: '', wallets: '', count: '' };
+const UNITS = { pct: '%', usd: '$', min: 'min', hr: 'hours', hours: 'hours', x: 'x', fib: '', wallets: '', count: '' };
+// Plain-words help for the terms that need it.
+const HINTS = {
+  maxBundlerVolume: 'Bundlers are bots that buy with many wallets in one go, to fake demand.',
+  maxBundlerHold: 'Supply those bot wallets have not sold yet.',
+  maxClusterHold: 'Holders whose wallets were all paid for by the same wallet: likely one person.',
+  maxBlockZeroTotal: 'Supply bought in the first 2 seconds of the coin, usually by insiders.',
+  maxBlockZeroSingle: 'The biggest such first-seconds buy by a single wallet.',
+  maxFreshRate: 'Share of holders using brand-new wallets.',
+  maxSniperHold: 'Supply still held by bots that bought at launch.',
+  maxRugRatio: 'GMGN’s own rug risk score for the coin.',
+  zoneLow: '0.786 means the price gave back 78.6% of its run.',
+  maxVolumeVsPeak: 'Last hour’s volume against the coin’s busiest hour.',
+  minFloorAgeMin: 'How long since the coin last made a new low. Higher means it has stopped falling.',
+  minKols: 'Wallets GMGN labels as well-known traders or influencers.',
+  maxSocialFlags: 'Such as a renamed or reused X account, or a copied logo.',
+};
+let dirty = false;
 const toShown = (f, v) => f.unit === 'pct' ? +(v * 100).toFixed(4) : f.unit === 'hr' ? +(v / 60).toFixed(2) : v;
 const fromShown = (f, v) => f.unit === 'pct' ? +(v / 100).toFixed(6) : f.unit === 'hr' ? Math.round(v * 60) : v;
 const fieldsFor = (page) => state.filters.fields.filter((f) => f.section === page);
 
-function closeFilters() { filtering = false; $('filters').replaceChildren(); render(); }
+function closeFilters() { filtering = false; dirty = false; $('filters').replaceChildren(); render(); }
+const keepEdits = () => filtering && dirty && !confirm('Leave without saving your filter changes?');
 
 function openFilters() {
   if (!state?.filters) return;
   filtering = true;
+  dirty = false;
   const page = tab, { rules, changed } = state.filters;
   const inputs = new Map();
   const msg = el('p', 'warn', '');
@@ -320,7 +433,8 @@ function openFilters() {
       input.value = toShown(f, rules[f.id]);
       input.setAttribute('aria-label', f.label);
       inputs.set(f, input);
-      return el('label', 'field', el('span', '', f.label), input, el('span', 'unit', UNITS[f.unit]));
+      input.oninput = () => { dirty = true; };
+      return el('label', 'field', el('span', '', f.label, HINTS[f.key] ? el('span', 'hint', HINTS[f.key]) : null), input, el('span', 'unit', UNITS[f.unit]));
     })));
 
   const button = (label, cls, onclick) => { const b = el('button', cls, label); b.onclick = onclick; return b; };
@@ -353,7 +467,7 @@ function openFilters() {
     ...cards,
     el('div', 'stack', msg, save,
       button(`Restore original ${SECTIONS[page]} filters`, '', () => { if (confirm(`Put the ${SECTIONS[page]} filters back to the original?`)) send({ reset: page }); }),
-      button('Close', '', closeFilters)));
+      button('Close', '', () => { if (!keepEdits()) closeFilters(); })));
   render();
   scrollTo(0, 0);
 }
@@ -362,7 +476,7 @@ function renderBar() {
   const st = state?.status?.[LANE[tab]];
   const own = state?.filters ? fieldsFor(tab).filter((f) => state.filters.changed.includes(f.id)).length : 0;
   $('openFilters').textContent = own ? `⚙ Filters (${own})` : '⚙ Filters';
-  $('openFilters').hidden = tab === 'score';
+  $('openFilters').hidden = tab === 'score' || tab === 'best';
   $('refresh').disabled = busy.has(tab);
   $('refresh').textContent = busy.has(tab) ? 'Refreshing…' : '↻ Refresh';
   $('age').textContent = note[tab] || (
@@ -370,17 +484,40 @@ function renderBar() {
     : tab === 'smart' && st?.waiting ? `${st.waiting} coins still to check`
     : st?.running ? 'Scanning now…'
     : st?.error ? st.error
+    : tab === 'best' ? (lastOk ? `Updated ${ago(lastOk)}` : 'Loading…')
     : st?.okAt ? `${tab === 'score' ? 'Prices checked' : 'Scanned'} ${ago(st.okAt)}`
-    : 'Waiting for first scan');
+    : 'First scan running, about a minute');
 }
 
 // Built once: rebuilding the tabs on every refresh could swallow a tap.
 const tabButtons = Object.entries(TABS).map(([key, label]) => {
   const b = el('button', '', label);
-  b.onclick = () => { tab = key; if (filtering) closeFilters(); else render(); };
+  b.onclick = () => { if (keepEdits()) return; tab = key; if (filtering) closeFilters(); else render(); if (key === 'check') openCheck(); };
   return [key, b];
 });
 $('nav').replaceChildren(...tabButtons.map(([, b]) => b));
+
+// Why coins were turned away on this screen, with the limit each one failed.
+const rejectToggle = el('button', 'wide', '');
+rejectToggle.onclick = () => { showRejects[tab] = !showRejects[tab]; render(); };
+function renderRejects(count) {
+  if (!count) return $('rejected').replaceChildren();
+  const open = showRejects[tab];
+  rejectToggle.textContent = `${open ? '▾' : '▸'} Rejected: ${count} coin${count === 1 ? '' : 's'}, and why`;
+  if (!open) return sync($('rejected'), [rejectToggle]);
+  const list = state.rejects[tab];
+  const tally = new Map();
+  for (const r of list) for (const why of r.reasons) { const k = why.replace(/^No data: /, '').replace(/[\s:]+[\d$?(].*$/, ''); tally.set(k, (tally.get(k) || 0) + 1); }
+  const common = [...tally].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} (${n})`).join(', ');
+  const near = list.filter((r) => r.near).length;
+  $('rejected').replaceChildren(rejectToggle,
+    el('p', 'meta', `Most common reasons: ${common}.${near ? ` ${near} missed by one limit, and only just.` : ''} Loosen a limit in Filters if it is turning away coins you would want.`),
+    ...list.map((r) => el('div', 'rej',
+      anchor(r.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(r.mint)}`),
+      el('span', 'meta', ` · ${usd(r.marketCap)} · ${ago(r.at)}${r.stage === 'listing' ? ' · quick check' : ''} `),
+      r.near ? el('span', 'tag', 'NEAR MISS') : null,
+      ...r.reasons.map((why) => el('div', 'bad', why)))));
+}
 
 function render() {
   for (const [key, b] of tabButtons) b.setAttribute('aria-selected', key === tab);
@@ -389,30 +526,64 @@ function render() {
   $('check').hidden = filtering || tab !== 'check';
   $('score').hidden = filtering || tab !== 'score';
   $('list').hidden = filtering || tab === 'check' || tab === 'score';
+  $('rejected').hidden = $('list').hidden;
   if (!state) return;
-  const cap = state.filters?.rules['fresh.maxMarketCap'];
-  if (cap) tabButtons.find(([key]) => key === 'fresh')[1].textContent = `New <${usd(cap).replace('$', '').replace('.00M', 'M').replace('.0', '')}`;
-
-  if (!$('list').hidden) {
-    // Smart buys: newest buy first. Elsewhere alerts from the last 6 hours come first; high volume leads.
-    const rank = (s) => (Date.now() / 1000 - s.lastSeen < 21600 ? 0 : 2) + (s.highVolume ? 0 : 1);
-    const rows = state.signals.filter((s) => s.lane === tab).sort((a, b) => tab === 'smart' ? (b.lastBuy ?? b.at) - (a.lastBuy ?? a.at) : rank(a) - rank(b));
-    sync($('list'), rows.length ? rows.map(card) : [emptyNote]);
+  $('about').textContent = filtering ? '' : ABOUT[tab] || '';
+  const now = Date.now() / 1000;
+  const current = (x) => !sunk(x) && !x.watching && now - x.lastSeen < 7200;
+  let nodes = [];
+  if (tab === 'best') {
+    // One card per coin: its best-scoring setup, moved up when more than one scan found it.
+    const byMint = new Map();
+    for (const x of state.signals.filter(current)) byMint.set(x.mint, [...(byMint.get(x.mint) || []), x]);
+    const rows = [...byMint.values()].map((list) => {
+      const top = list.reduce((a, x) => (x.score > a.score ? x : a));
+      const lanes = [...new Set(list.map((x) => x.lane))];
+      return { top, lanes, rank: top.score + 10 * (lanes.length - 1) };
+    }).sort((a, b) => b.rank - a.rank).slice(0, 30);
+    nodes = rows.map((r) => card(r.top, r.lanes));
+  } else if (!$('list').hidden) {
+    // Live setups first, best score on top. Small single buys, then older or broken ones, follow.
+    const group = (x) => (sunk(x) ? 3 : x.watching ? 1 : current(x) ? 0 : 2);
+    const rows = state.signals.filter((x) => x.lane === tab).sort((a, b) => group(a) - group(b) || b.score - a.score || b.at - a.at);
+    for (const [i, x] of rows.entries()) {
+      if (group(x) === 1 && (i === 0 || group(rows[i - 1]) < 1)) nodes.push(watchNote);
+      if (group(x) >= 2 && (i === 0 || group(rows[i - 1]) < 2)) nodes.push(olderNote);
+      nodes.push(card(x));
+    }
   }
+  const turned = tab === 'best' ? 0 : state.rejects?.[tab]?.length || 0;
+  if (!$('list').hidden) {
+    const st = state.status?.[LANE[tab]];
+    emptyNote.textContent = tab === 'best' ? 'No coin is a live setup right now. Older ones are on the other tabs.'
+      : !st?.okAt ? 'First scan running. This takes about a minute.'
+      : turned ? `Nothing passes your filters right now. ${turned} coin${turned === 1 ? ' was' : 's were'} turned away: see why below.`
+      : 'Nothing has passed every filter yet. An empty list is normal.';
+    sync($('list'), nodes.length ? nodes : [emptyNote]);
+  }
+  renderRejects($('list').hidden ? 0 : turned);
   if (tab === 'score') {
     const on = [state.alerts.ntfy && 'ntfy', state.alerts.telegram && 'Telegram'].filter(Boolean);
     $('alertState').textContent = on.length ? `On through ${on.join(' and ')}` : 'Off. Add NTFY_TOPIC on your host to turn them on.';
     $('topicRow').hidden = $('copyTopic').hidden = !state.alerts.topic;
+    $('topicHelp').hidden = Boolean(state.alerts.topic) || !state.alerts.ntfy;
     $('winners').hidden = $('learn').hidden = $('learnHelp').hidden = Boolean(state.open);
+    $('learnOff').hidden = !state.open;
     $('topic').textContent = state.alerts.topic || '';
     $('board').replaceChildren(...state.scoreboard.map((l) => {
       const row = (k, v) => el('tr', '', el('td', '', k), el('td', '', v));
       return el('div', 'card', el('div', 'sym', TABS[l.lane]),
         el('table', '', row('Alerts', String(l.alerts)), row('Measured after 1h', String(l.measured)),
           row('Up after 1h', pct(l.upAt1h)), row('Typical change, 1h', pct(l.median1h)),
-          row('Typical change, 6h', pct(l.median6h)), row('Seen at 2x or more', pct(l.doubled)),
-          row('Seen down 50% or more', pct(l.halved))));
+          row('Typical change, 6h', pct(l.median6h)), row('Seen at 2x or more', l.alerts ? pct(l.doubled) : '–'),
+          row('Seen down 50% or more', l.alerts ? pct(l.halved) : '–')),
+        l.measured < 10 ? el('p', 'meta', 'Too few alerts measured to judge yet.') : null);
     }));
+    const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.peak / b.entry - a.peak / a.entry).slice(0, 25);
+    $('past').replaceChildren(...(past.length ? past.map((x) => el('div', 'rej',
+      anchor(x.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(x.mint)}`),
+      ` · ${NAMES[x.lane]} · ${ago(x.at)} · now `, el('span', x.lastPrice >= x.entry ? 'good' : 'bad', signed(x.lastPrice / x.entry - 1)),
+      ` · best ${signed(x.peak / x.entry - 1)}`)) : ['No alerts in the last day.']));
     if (!$('winners').value) $('winners').value = state.examples.join('\n');
     $('wallets').replaceChildren(el('p', '', `${state.wallets.length} wallets watched`),
       ...state.wallets.map((w) => el('div', '', `${w.address.slice(0, 6)}…${w.address.slice(-4)} · ${w.hits} winners · ${usd(w.profit)} profit`)));
@@ -420,7 +591,9 @@ function render() {
 }
 
 async function call(path, body) {
-  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  let res;
+  try { res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}); }
+  catch { throw new Error('No connection. Try again.'); }
   if (res.status === 401) location.reload();
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -431,15 +604,31 @@ async function refresh() {
   try {
     state = await call('/api/state');
     offline = false;
+    lastOk = Date.now() / 1000;
   } catch { offline = true; }
   const st = state?.status || {};
   // Throttling clears itself, so it only shows on the page it affects.
   const errors = Object.entries(st).filter(([, v]) => v.error && !v.error.startsWith('Rate limited')).map(([k, v]) => `${k}: ${v.error}`);
   $('status').className = offline || errors.length ? 'bad' : '';
-  $('status').textContent = offline ? 'Scanner is not reachable'
+  $('status').textContent = offline ? `Can't reach the scanner. ${lastOk ? `This list is from ${ago(lastOk)}.` : 'Check your connection.'}`
     : errors.length ? errors[0]
     : st.smart?.okAt ? `Live · smart money checked ${ago(st.smart.okAt)}` : 'Starting first sweep…';
   render();
+}
+
+const isAddress = (a) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
+function dropChecked(address) {
+  checked.get(address)?.remove();
+  checked.delete(address);
+  checkCharts.delete(address);
+  render();
+}
+// Starred coins are checked the first time the Check tab is opened.
+let checkOpened = false;
+async function openCheck() {
+  if (checkOpened) return;
+  checkOpened = true;
+  for (const a of starred.filter(isAddress).slice(0, 8)) await checkCoin(a);
 }
 
 async function checkCoin(address) {
@@ -449,34 +638,56 @@ async function checkCoin(address) {
     box = el('div', 'card', el('div', 'meta', `Checking ${address.slice(0, 6)}…`));
     checked.set(address, box);
     $('results').prepend(box);
+    render();
   } // a re-check keeps the old result (and its open chart) on screen until the new one arrives
+  const close = el('button', 'x', '×');
+  close.setAttribute('aria-label', 'Remove this coin');
+  close.onclick = () => dropChecked(address);
   try {
     const r = await call('/api/check', { address });
+    if (!checked.has(address)) return; // removed while it was loading
     const v = r.safety.verdict;
-    const m = r.safety.metrics;
-    const rows = [['Biggest holder', m.topHolder], ['Top 10', m.top10], ['Bundler volume', m.bundlerVolume], ['Bundlers hold', m.bundlerHold],
-      ['Same-funder cluster', m.cluster], ['Block-zero buys', m.blockZero], ['Fresh wallets', m.freshRate]]
-      .map(([k, x]) => el('tr', '', el('td', '', k), el('td', '', x == null ? 'no data' : pct(x))));
+    const rows = (r.safety.checks || []).filter((c) => c.value !== undefined).map((c) => {
+      const show = (x) => (c.unit === 'usd' ? usd(x) : pct(x));
+      return el('tr', '', el('td', c.status === 'fail' ? 'bad' : '', c.name), el('td', c.status === 'fail' ? 'bad' : '', `${show(c.value)} (${c.unit === 'usd' ? 'min' : 'max'} ${show(c.limit)})`));
+    });
+    const skipped = (r.safety.checks || []).filter((c) => c.status === 'not checked').map((c) => c.name);
     const rt = r.retrace;
     if (!checkCharts.has(address)) checkCharts.set(address, makeChart(address, 'check'));
     const chart = checkCharts.get(address);
     chart.set(r.supply, rt?.levelPrice > 0 ? [['.786', rt.levelPrice, 'var(--warn)']] : []);
     box.replaceChildren(...[
       el('div', 'top', el('span', 'sym', r.symbol || address.slice(0, 6)),
-        el('span', v === 'pass' ? 'good' : v === 'reject' ? 'bad' : 'warn', v === 'pass' ? 'PASSES' : v === 'reject' ? 'REJECTED' : 'UNVERIFIED')),
+        el('span', '', star(address), el('span', v === 'pass' ? 'good' : v === 'reject' ? 'bad' : 'warn', v === 'pass' ? 'PASSES' : v === 'reject' ? 'REJECTED' : 'UNVERIFIED'), close)),
       el('div', 'meta', `${usd(r.marketCap)} · ${r.smartHolders} smart wallets among top holders`),
       r.volume24h == null ? null : el('div', r.volume24h >= state.volume.high ? 'warn' : 'meta',
         `24h volume ${usd(r.volume24h)}${r.volume24h >= state.volume.high ? ' ★ high' : r.volume24h < state.volume.min ? ' (too low for .786)' : ''}`),
       ...r.safety.fails.map((f) => el('div', 'bad', f)),
       ...r.safety.unknown.map((u) => el('div', 'warn', `No data: ${u}`)),
       ...r.safety.warnings.map((w) => el('div', 'warn', w)),
+      r.social?.line ? el('div', 'meta', `Social: ${r.social.line}`) : null,
+      ...(r.social?.flags || []).map((w) => el('div', 'warn', w)),
       el('table', '', ...rows),
-      rt ? el('p', '', `Retrace ${rt.retrace.toFixed(3)} after a ${rt.multiple.toFixed(1)}x run. Volume ${pct(rt.volumeVsPeak)} of peak. ${rt.ok ? 'In the zone.' : 'Not a setup right now.'}`) : el('p', 'meta', 'Not enough price history for a retrace.'),
-      links(address, chart.toggle), chart.panel].filter(Boolean));
+      skipped.length ? el('p', 'meta', `GMGN had no figure for: ${skipped.join(', ')}.`) : null,
+      rt ? el('p', '', `Retrace ${rt.retrace.toFixed(3)} after a ${rt.multiple.toFixed(1)}x run. Volume ${pct(rt.volumeVsPeak)} of peak. Low has held ${rt.floorAgeMin} min. ${rt.ok ? 'This is a .786 setup now.' : 'Not a setup right now.'}`) : el('p', 'meta', 'Not enough price history for a retrace.'),
+      links(address, chart.toggle), socialLinks(r.social), chart.panel].filter(Boolean));
   } catch (e) {
-    box.replaceChildren(el('div', 'bad', e.message));
+    box.replaceChildren(el('div', 'top', el('span', 'meta', `${address.slice(0, 6)}…${address.slice(-4)}`), close), el('div', 'bad', e.message));
   }
 }
+
+function submitAddress() {
+  const a = $('addr').value.trim();
+  if (!a) { $('addrNote').textContent = 'Paste a token address first.'; return; }
+  if (!isAddress(a)) { $('addrNote').textContent = 'That is not a Solana token address.'; return; }
+  $('addrNote').textContent = '';
+  $('addr').value = '';
+  checkCoin(a);
+}
+$('paste').onclick = async () => {
+  try { $('addr').value = (await navigator.clipboard.readText()).trim(); submitAddress(); }
+  catch { $('addrNote').textContent = 'Could not read the clipboard. Press and hold in the box, then tap Paste.'; }
+};
 
 $('openFilters').onclick = () => (filtering ? closeFilters() : openFilters());
 $('refresh').onclick = async () => {
@@ -486,8 +697,7 @@ $('refresh').onclick = async () => {
   render();
   try {
     if (page === 'check') {
-      const typed = $('addr').value.trim();
-      const list = checked.size ? [...checked.keys()] : typed ? [typed] : [];
+      const list = [...checked.keys()];
       if (!list.length) note[page] = 'Check a coin first';
       for (const a of list) await checkCoin(a);
     } else {
@@ -500,7 +710,8 @@ $('refresh').onclick = async () => {
   render();
   if (note[page]) setTimeout(() => { note[page] = ''; render(); }, 4000);
 };
-$('go').onclick = () => { const a = $('addr').value.trim(); if (a) checkCoin(a); };
+$('go').onclick = submitAddress;
+$('addr').onkeydown = (e) => { if (e.key === 'Enter') submitAddress(); };
 $('examples').onclick = async () => { for (const a of state?.examples || []) await checkCoin(a); };
 $('learn').onclick = async () => {
   $('learn').disabled = true;
@@ -526,6 +737,10 @@ $('testAlert').onclick = async () => {
 
 render();
 refresh();
+// Cards that arrive after this visit are marked NEW next time.
+const stamp = () => write('sieveSeen', Math.floor(Date.now() / 1000));
+setTimeout(stamp, 120_000);
+addEventListener('pagehide', stamp);
 // Stop polling while the app is in the background, catch up when it returns.
 setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 setInterval(() => { if (!document.hidden) for (const chart of openCharts) chart.tick(); }, 5000);

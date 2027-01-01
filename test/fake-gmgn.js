@@ -68,8 +68,8 @@ export function fakeData(path, q) {
   }
   if (path === '/v1/market/token_kline') {
     const start = now() - 40 * 900;
-    // Runs 1 -> 5, then fades to 1.86 (0.785 retrace) on shrinking volume.
-    const closes = [1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 2.1, 2.0, 1.95, 1.9, 1.88, 1.86];
+    // Runs 1 -> 5, fades to a low of 1.84 on shrinking volume, and holds there at 1.86 (0.785 retrace).
+    const closes = [1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 2.1, 1.95, 1.84, 1.85, 1.87, 1.86];
     return { list: closes.map((c, i) => ({
       time: (start + i * 900) * 1000, open: String(c), close: String(c), high: String(c), low: String(c),
       amount: String((i < 6 ? 60_000 : 4_000) * (mint === MINTS.quiet ? 0.03 : 1)),

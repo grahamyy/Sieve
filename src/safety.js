@@ -2,64 +2,112 @@
 //   reject     - at least one check failed
 //   unverified - nothing failed, but a required check had no data (not safe!)
 //   pass       - every required check had data and passed
-import { num, flag, first, pct, usd, toSec } from './util.js';
+import { num, flag, first, pct, pctVs, usd, toSec } from './util.js';
 
 const tagsOf = (w) => [...(w.tags || []), ...(w.maker_token_tags || [])];
 const funderOf = (w) => w.native_transfer?.from_address || w.native_transfer?.address;
-const isRealWallet = (w, mint) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint;
+// Pools, burn wallets, the coin's own account, program accounts (a bonding curve or a
+// lock contract) and exchange wallets are not people holding the coin.
+const isRealWallet = (w, mint) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint
+  && w.is_on_curve !== false && !w.exchange;
 const sum = (rows, f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
 
+// Supply that went to wallets buying in the first seconds. GMGN reports what a wallet
+// bought over its whole life, so a wallet is counted for no more than it could still
+// have from that first buy: what it holds, or what it bought less what it sold.
 export function blockZero({ holders, traders, created, supply, seconds, mint }) {
   if (!created || !supply) return undefined;
   const wallets = new Map();
-  for (const w of [...holders, ...traders]) if (isRealWallet(w, mint)) wallets.set(w.address, w);
+  for (const w of [...traders, ...holders]) if (isRealWallet(w, mint)) wallets.set(w.address, { ...wallets.get(w.address), ...w });
   const timed = [...wallets.values()].filter((w) => num(w.start_holding_at) > 0);
   if (!timed.length) return undefined;
   const early = timed
     .filter((w) => toSec(num(w.start_holding_at)) - toSec(created) <= seconds)
-    .map((w) => first(num(w.buy_amount_cur) !== undefined ? num(w.buy_amount_cur) / supply : undefined, num(w.amount_percentage), 0));
+    .map((w) => {
+      const held = num(w.amount_percentage) ?? 0;
+      const bought = (num(w.buy_amount_cur) ?? 0) / supply;
+      const kept = bought * (1 - Math.min(1, num(w.sell_amount_percentage) ?? 0));
+      // Handed its coins rather than buying them: what it holds is what it got.
+      return bought > 0 ? Math.min(bought, Math.max(held, kept)) : held;
+    });
   return { total: early.reduce((a, b) => a + b, 0), single: Math.max(0, ...early), wallets: early.length };
 }
 
-export function fundingCluster(wallets, minSize) {
+// The biggest group of holders paid for by one wallet. Wallets the coin's creator paid
+// for count as a group whatever their number.
+export function fundingCluster(wallets, minSize, creator) {
   const groups = new Map();
+  let known = 0;
   for (const w of wallets) {
     const funder = funderOf(w);
-    if (!funder || w.native_transfer?.name) continue; // named funders are exchanges
-    const g = groups.get(funder) || { size: 0, hold: 0 };
+    if (!funder) continue;
+    known += 1;
+    if (w.native_transfer?.name) continue; // named funders are exchanges
+    const g = groups.get(funder) || { size: 0, hold: 0, dev: funder === creator };
     g.size += 1;
     g.hold += num(w.amount_percentage) || 0;
     groups.set(funder, g);
   }
-  const big = [...groups.values()].filter((g) => g.size >= minSize).sort((a, b) => b.hold - a.hold);
-  return big[0] || { size: 0, hold: 0 };
+  const big = [...groups.values()].filter((g) => g.size >= minSize || g.dev).sort((a, b) => b.hold - a.hold);
+  return { ...(big[0] || { size: 0, hold: 0 }), coverage: wallets.length ? known / wallets.length : 0 };
+}
+
+// Is the coin still on its launchpad, or filled and waiting to move to a pool? Either
+// way it has no pool yet, so pool liquidity says nothing.
+function noPoolYet(info, listing) {
+  const pad = first(info.launchpad, info.launchpad_platform, listing.launchpad, listing.launchpad_platform);
+  if (!pad) return false;
+  const status = num(first(info.launchpad_status, listing.launchpad_status));
+  const progress = num(first(info.launchpad_progress, info.progress, listing.progress));
+  return status === 0 || status === 2 || (status === undefined && progress < 1);
 }
 
 export function assess({ mint, info = {}, security = {}, listing = {}, holders = [], traders = [] }, limits) {
   const fails = [];
   const unknown = [];
   const warnings = [];
+  const checks = []; // one row per check, for the "why was it rejected" list
   const m = {};
+  let hard = false; // a failure that cannot mend itself (so it is not worth re-checking soon)
 
-  const check = (name, value, ok, shown, required = true) => {
-    if (value === undefined) { if (required) unknown.push(name); return; }
-    if (!ok(value)) fails.push(`${name} ${shown(value)}`);
+  const check = (name, value, ok, shown, required = true, row = {}) => {
+    if (value === undefined) {
+      if (required) unknown.push(name);
+      checks.push({ name, status: required ? 'no data' : 'not checked', ...row });
+      return;
+    }
+    const passed = ok(value);
+    if (!passed) fails.push(`${name} ${shown(value)}`);
+    checks.push({ name, status: passed ? 'pass' : 'fail', ...row });
   };
-  const atMost = (name, value, limit, required = true) =>
-    check(name, value, (v) => v <= limit, (v) => `${pct(v)} (max ${pct(limit)})`, required);
+  const atMost = (name, value, limit, required = true) => check(name, value, (v) => v <= limit,
+    (v) => { const [a, b] = pctVs(v, limit); return `${a} (max ${b})`; }, required, { value, limit, over: limit > 0 && value !== undefined ? value / limit : undefined });
 
-  const stat = info.stat || {};
-  const onCurve = num(info.launchpad_status) === 0 && !!info.launchpad;
+  // GMGN sends a block of zeros when it has not analysed the coin yet. That is no data.
+  const rawStat = info.stat || {};
+  const statNums = Object.values(rawStat).map(num).filter((v) => v !== undefined);
+  const stat = statNums.length && statNums.every((v) => v === 0) ? {} : rawStat;
+  const onCurve = noPoolYet(info, listing);
   const supply = first(num(info.circulating_supply), num(info.total_supply), num(listing.total_supply));
-  const created = first(num(info.creation_timestamp), num(listing.creation_timestamp), num(listing.created_timestamp));
+  const made = first(num(info.creation_timestamp), num(listing.creation_timestamp), num(listing.created_timestamp));
+  const opened = first(num(info.open_timestamp), num(listing.open_timestamp));
+  // A coin with no launchpad starts trading when its pool opens, not when it is created.
+  const launchpad = first(info.launchpad, info.launchpad_platform, listing.launchpad, listing.launchpad_platform);
+  const created = !launchpad && opened > 0 && made > 0 ? Math.max(toSec(made), toSec(opened)) : made;
   const real = holders.filter((w) => isRealWallet(w, mint));
 
-  check('Mint authority', flag(first(security.renounced_mint, listing.renounced_mint)), (v) => v, () => 'not renounced');
-  check('Freeze authority', flag(first(security.renounced_freeze_account, listing.renounced_freeze_account)), (v) => v, () => 'not renounced');
+  const mintOk = flag(first(security.renounced_mint, listing.renounced_mint));
+  const freezeOk = flag(first(security.renounced_freeze_account, listing.renounced_freeze_account));
+  check('Mint authority', mintOk, (v) => v, () => 'not renounced');
+  check('Freeze authority', freezeOk, (v) => v, () => 'not renounced');
+  if (mintOk === false || freezeOk === false) hard = true;
 
   m.liquidity = first(num(info.liquidity), num(info.pool?.liquidity), num(listing.liquidity));
-  if (onCurve) warnings.push('Still on the bonding curve');
-  else check('Liquidity', m.liquidity, (v) => v >= limits.minLiquidityUsd, (v) => `${usd(v)} (min ${usd(limits.minLiquidityUsd)})`);
+  if (onCurve) warnings.push('Still on the launchpad (no pool yet)');
+  else {
+    check('Liquidity', m.liquidity, (v) => v >= limits.minLiquidityUsd, (v) => `${usd(v)} (min ${usd(limits.minLiquidityUsd)})`, true,
+      { value: m.liquidity, limit: limits.minLiquidityUsd, unit: 'usd' });
+  }
 
   m.topHolder = real.length ? Math.max(0, ...real.map((w) => num(w.amount_percentage) || 0)) : undefined;
   atMost('Biggest holder', m.topHolder, limits.maxSingleHolder);
@@ -72,9 +120,10 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   m.bundlerHold = real.length ? sum(real.filter((w) => tagsOf(w).includes('bundler')), (w) => num(w.amount_percentage)) : undefined;
   atMost('Bundlers still hold', m.bundlerHold, limits.maxBundlerHold);
 
-  const cluster = fundingCluster(real, limits.minClusterSize);
+  const creator = first(info.dev?.creator_address, info.dev?.address, info.creator, listing.creator);
+  const cluster = fundingCluster(real, limits.minClusterSize, creator);
   m.cluster = real.length ? cluster.hold : undefined;
-  atMost(`Same-funder cluster (${cluster.size} wallets)`, m.cluster, limits.maxClusterHold);
+  atMost(cluster.dev ? `Wallets the dev paid for (${cluster.size})` : `Same-funder cluster (${cluster.size} wallets)`, m.cluster, limits.maxClusterHold);
 
   const zero = traders.length
     ? blockZero({ holders, traders, created, supply, seconds: limits.blockZeroSeconds, mint })
@@ -100,27 +149,46 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
     .map(num).filter((v) => v !== undefined);
   m.devHold = dev.length ? Math.max(...dev) : undefined;
   atMost('Dev holds', m.devHold, limits.maxDevHold, false);
+  m.sniperHold = first(num(stat.top70_sniper_hold_rate), num(listing.top70_sniper_hold_rate));
+  atMost('Snipers still hold', m.sniperHold, limits.maxSniperHold, false);
   atMost('Sell tax', num(security.sell_tax), limits.maxSellTax, false);
-  if (flag(first(security.is_wash_trading, listing.is_wash_trading))) fails.push('Wash trading detected');
+  if (flag(first(security.is_wash_trading, listing.is_wash_trading))) {
+    fails.push('Wash trading detected');
+    checks.push({ name: 'Wash trading', status: 'fail' });
+    hard = true;
+  }
 
-  if (!onCurve && security.burn_status !== undefined && security.burn_status !== 'burn') warnings.push('LP not burned');
-  const launches = num(info.dev?.creator_open_count);
-  if (launches > 20) warnings.push(`Dev has launched ${launches} coins`);
+  const burn = first(security.burn_status, listing.burn_status);
+  if (!onCurve && burn === 'none') warnings.push('LP not burned');
+  // How many coins the dev has made, and how many of those ever left the launchpad.
+  const launched = first(num(info.dev?.creator_created_count), num(stat.creator_created_count), num(listing.creator_created_count));
+  const graduated = first(num(info.dev?.creator_open_count), num(listing.creator_created_open_count));
+  if (launched > 20) warnings.push(`Dev has launched ${launched} coins${graduated !== undefined ? `, ${graduated} made it off the launchpad` : ''}`);
+  else if (graduated > 20) warnings.push(`Dev has launched ${graduated} coins`);
   const selfHeld = num(holders.find((w) => w.address === mint)?.amount_percentage);
   if (selfHeld > 0.1) warnings.push(`Token contract holds ${pct(selfHeld)}`);
+  if (real.length && cluster.coverage < 0.5) warnings.push(`Funding source known for only ${pct(cluster.coverage)} of top holders`);
 
   if (onCurve) delete m.liquidity;
 
   const verdict = fails.length ? 'reject' : unknown.length ? 'unverified' : 'pass';
-  return { verdict, fails, unknown, warnings, metrics: m };
+  return { verdict, fails, unknown, warnings, metrics: m, checks, hard };
 }
 
 // Cheap rejection using fields already in the listing row, before spending requests.
+// Returns the reasons (none = carry on to the full check).
 export function obviousReject(row, limits) {
-  return flag(row.renounced_mint) === false
-    || flag(row.renounced_freeze_account) === false
-    || flag(row.is_wash_trading) === true
-    || num(row.rug_ratio) > limits.maxRugRatio
-    || num(first(row.bundler_rate, row.bundler_trader_amount_rate)) > limits.maxBundlerVolume
-    || num(row.top_10_holder_rate) > limits.maxTop10;
+  const out = [];
+  const over = (name, value, limit) => {
+    if (!(num(value) > limit)) return;
+    const [a, b] = pctVs(num(value), limit);
+    out.push(`${name} ${a} (max ${b})`);
+  };
+  if (flag(row.renounced_mint) === false) out.push('Mint authority not renounced');
+  if (flag(row.renounced_freeze_account) === false) out.push('Freeze authority not renounced');
+  if (flag(row.is_wash_trading) === true) out.push('Wash trading detected');
+  over('Rug ratio', row.rug_ratio, limits.maxRugRatio);
+  over('Bundler volume', first(row.bundler_rate, row.bundler_trader_amount_rate), limits.maxBundlerVolume);
+  over('Top 10 holders', row.top_10_holder_rate, limits.maxTop10);
+  return out;
 }

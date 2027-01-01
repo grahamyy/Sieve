@@ -39,7 +39,7 @@ export function replay(candles, cfg) {
     out.push({
       t,
       retrace: r3(r.retrace), multiple: r3(r.multiple), volumeVsPeak: r3(r.volumeVsPeak), sinceHigh: r.minutesSinceHigh,
-      ok: r.ok ? 1 : 0,
+      ok: r.ok ? 1 : 0, floorAge: r.floorAgeMin, sustained: r.sustained ? 1 : 0, reclaim: r.reclaim ? 1 : 0,
       volTrend: r3(sum(prev) ? sum(last) / sum(prev) : undefined),
       hourUsd: Math.round(sum(last)),
       higherLow: Math.min(...last.map((k) => k.low)) > Math.min(...prev.map((k) => k.low)) ? 1 : 0,
@@ -64,6 +64,8 @@ const BUCKETS = {
   bounce: [0, 0.02, 0.05, 0.1, 0.2, 0.5, Infinity],
   up1h: [-1, -0.15, -0.05, 0, 0.05, 0.15, Infinity],
   higherLow: [0, 1, 2],
+  floorAge: [0, 30, 60, 120, 240, Infinity],
+  sustained: [0, 1, 2],
   ok: [0, 1, 2],
 };
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? r3(s[Math.floor(s.length / 2)]) : null; };
@@ -103,8 +105,10 @@ export class Study {
     const seen = this.firstSeen.get(mint) ?? nowSec();
     this.firstSeen.set(mint, seen);
     const fresh = replay(candles, cfg).filter((s) => !this.samples.has(`${mint}:${s.t}`)).map((s) => ({ mint, live: s.t >= seen ? 1 : 0, ...s }));
-    if (!fresh.length || this.samples.size >= KEEP) return;
+    if (!fresh.length) return;
     for (const s of fresh) this.samples.set(`${mint}:${s.t}`, s);
+    // Oldest out first, so the study keeps learning from recent coins.
+    while (this.samples.size > KEEP) this.samples.delete(this.samples.keys().next().value);
     try {
       mkdirSync(dirname(this.file), { recursive: true });
       appendFileSync(this.file, fresh.map((s) => `${JSON.stringify(s)}\n`).join(''));

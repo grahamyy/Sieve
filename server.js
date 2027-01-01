@@ -97,9 +97,22 @@ function allowed(name, max, windowMs) {
 function listed() {
   const since = nowSec() - live.smart.windowMin * 60;
   const counts = {};
+  const now = nowSec();
+  // A coin you were alerted to stays on show for six hours after its wallets sell, marked as sold.
+  const onShow = (s) => (s.lastBuy ?? s.at) >= since && (!s.exited || (!s.quiet && now - (s.exitedAt ?? 0) < 6 * 3600));
+  const seen = new Map(); // one card per screen and coin: the newest, with how often it has alerted
   return store.data.signals
-    .filter((s) => shows(s, store.data.rules) && (s.lane !== 'smart' || (!s.exited && (s.lastBuy ?? s.at) >= since)))
+    .filter((s) => shows(s, store.data.rules) && (s.lane === 'smart' ? onShow(s) : now - s.lastSeen < 24 * 3600))
     .sort((a, b) => (b.lastBuy ?? b.at) - (a.lastBuy ?? a.at))
+    .filter((s) => {
+      const key = `${s.lane}:${s.mint}`;
+      const first = seen.get(key);
+      if (first) { first.times += 1; return false; }
+      const copy = { ...s, times: 1 };
+      seen.set(key, copy);
+      return true;
+    })
+    .map((s) => seen.get(`${s.lane}:${s.mint}`))
     .filter((s) => (counts[s.lane] = (counts[s.lane] ?? 0) + 1) <= 100);
 }
 
@@ -137,6 +150,7 @@ async function handle(req, res) {
       scoreboard: store.scoreboard(),
       wallets: store.data.wallets,
       status: scanner.status,
+      rejects: scanner.rejects,
       verdicts: scanner.verdicts,
       examples: EXAMPLE_WINNERS,
       volume: { high: live.retrace.highVolume24h, min: live.retrace.minVolume24h },

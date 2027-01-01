@@ -35,7 +35,7 @@ export class Store {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
       }
-      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, supply: sig.supply, levels: sig.levels, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
+      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, social: sig.social, watching: sig.watching, supply: sig.supply, levels: sig.levels, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
       this.save();
       return first;
     }
@@ -46,10 +46,10 @@ export class Store {
   }
 
   // Its smart wallets sold.
-  setExited(mint) {
+  setExited(mint, at) {
     let changed = false;
     for (const s of this.data.signals) {
-      if (s.lane === 'smart' && s.mint === mint && !s.exited) { s.exited = true; changed = true; }
+      if (s.lane === 'smart' && s.mint === mint && !s.exited) { s.exited = true; s.exitedAt = at; changed = true; }
     }
     if (changed) this.save();
   }

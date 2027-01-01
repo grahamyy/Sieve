@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CONFIG } from '../config.js';
 import { assess } from '../src/safety.js';
-import { smartSignals, analyzeRetrace, freshMisses, freshStats, retraceCandidate } from '../src/lanes.js';
+import { smartSignals, snapshotTrades, analyzeRetrace, freshMisses, freshStats, retraceCandidate } from '../src/lanes.js';
 import { Gmgn, Limiter, unwrap } from '../src/gmgn.js';
 import { Store } from '../src/store.js';
 import { TradeLog } from '../src/tradelog.js';
@@ -427,4 +427,102 @@ test('backtest replays past hours and scores what came next', async () => {
   assert.ok(samples.every((s) => s.t % 3600 === 0 && s.t + 6 * 3600 <= start + (closes.length - 1) * 900), 'only finished hours are scored');
   const sum = summarize(samples.map((s) => ({ mint: 'x', ...s })));
   assert.equal(sum.tables.ok[1].n, inZone.length);
+});
+
+test('block zero counts what an early wallet could still hold, not everything it ever traded', async () => {
+  const { blockZero } = await import('../src/safety.js');
+  const base = { created: 1000, supply: 1000, seconds: 2, mint: MINTS.clean, holders: [] };
+  const churner = { address: 'C', start_holding_at: 1001, buy_amount_cur: 120, sell_amount_percentage: 0.99, amount_percentage: 0.001 };
+  assert.ok(blockZero({ ...base, traders: [churner] }).total < 0.02, 'bought and sold 12% of supply many times over, holds 0.1%');
+  const gifted = { address: 'G', start_holding_at: 1000, buy_amount_cur: 0, amount_percentage: 0.04 };
+  assert.equal(blockZero({ ...base, traders: [gifted] }).total, 0.04, 'handed 4% at launch without buying');
+  const late = { address: 'L', start_holding_at: 1900, buy_amount_cur: 500, amount_percentage: 0.5 };
+  assert.equal(blockZero({ ...base, traders: [late] }).total, 0);
+});
+
+test('program accounts are not whales, a filled launchpad coin is not failed on liquidity, near limits print apart', () => {
+  const curve = { address: 'Curve', addr_type: 0, is_on_curve: false, amount_percentage: 0.55 };
+  const r = fails({ holders: [...inputs(MINTS.clean).holders, curve] });
+  assert.ok(!r.fails.some((f) => f.startsWith('Biggest holder')), r.fails.join());
+  const filled = fails({ info: { ...inputs(MINTS.clean).info, launchpad: 'pump', launchpad_status: 2, liquidity: '0' } });
+  assert.ok(!filled.fails.some((f) => f.startsWith('Liquidity')), filled.fails.join());
+  const near = fails({ security: { ...inputs(MINTS.clean).security, top_10_holder_rate: '0.3004' } });
+  assert.ok(near.fails.includes('Top 10 holders 30.04% (max 30%)'), near.fails.join());
+  assert.equal(near.hard, false);
+  assert.equal(near.checks.find((c) => c.name === 'Top 10 holders').status, 'fail');
+  assert.equal(fails({ security: { ...inputs(MINTS.clean).security, renounced_mint: false } }).hard, true);
+});
+
+test('smart wallets: a re-entry is a holder, an add is the newest buy, old positions keep their adds', async (t) => {
+  const now = Math.floor(Date.now() / 1000);
+  const tr = (side, ago, token, usd = 500, maker = 'a') => ({ transaction_hash: `${side}${ago}`, maker, side, base_address: MINTS.clean, amount_usd: usd, token_amount: token, timestamp: now - ago });
+  const back = smartSignals([tr('buy', 9000, 1000), tr('sell', 8000, 1000), tr('buy', 7000, 2000)], CONFIG.smart, now);
+  assert.equal(back.length, 1, 'sold out then bought back bigger');
+  assert.equal(back[0].wallets[0].bought, 2000);
+  const added = smartSignals([tr('buy', 36000, 1000), tr('buy', 600, 500)], CONFIG.smart, now);
+  assert.equal(added[0].lastBuy, now - 600);
+  assert.equal(added[0].wallets[0].buys, 2);
+  assert.equal(smartSignals([tr('buy', 9000, 1000), tr('sell', 8000, 1000)], CONFIG.smart, now).length, 0);
+
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scanner = new Scanner({ api: {}, store: new Store(join(dir, 'state.json')), config: CONFIG });
+  scanner.addTrades([tr('buy', 3600, 500)]);
+  const windowStart = now - CONFIG.smart.windowMin * 60;
+  const holder = { address: 'a', buy_amount_cur: 9000, buy_volume_cur: 4000, start_holding_at: now - 3 * 86400, sell_amount_percentage: 0 };
+  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [holder], now, windowStart));
+  assert.equal(smartSignals([...scanner.trades.values()], CONFIG.smart, now).length, 1, 'the add from an hour ago survives the holder snapshot');
+  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [{ ...holder, sell_amount_percentage: 0.9 }], now + 1, windowStart));
+  assert.equal(smartSignals([...scanner.trades.values()], CONFIG.smart, now).length, 0, 'but not once the holder list says it sold most');
+  assert.equal(scanner.addTrades([tr('buy', 40 * 3600, 5)]).length, 0, 'a trade already too old is not reported as new');
+});
+
+test('retrace: still falling, one-candle spikes and silent hours are not setups', () => {
+  const start = 1_700_000_000;
+  const mk = (closes, vol = (i) => (i < 6 ? 60_000 : 4_000), highs = {}) => closes.map((c, i) => ({
+    time: (start + i * 900) * 1000, open: String(c), close: String(c), high: String(highs[i] ?? c), low: String(c), amount: String(vol(i)) }));
+  const falling = mk([1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 2.1, 2.0, 1.95, 1.9, 1.88, 1.86]);
+  const r = analyzeRetrace(falling, CONFIG.retrace);
+  assert.ok(r.inZone && !r.ok && r.floorAgeMin === 0, 'a new low on the last candle');
+  const spike = mk([1, 1, 1.2, 1.4, 1.5, 1.45, 1.45, 1.45, 1.45, 1.45, 1.45, 1.45], undefined, { 4: 3 });
+  const sp = analyzeRetrace(spike, CONFIG.retrace);
+  assert.ok(sp.inZone && !sp.sustained && !sp.ok, 'a wick to 3x with no closes near it');
+  const lifted = mk([1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 1.9, 1.85, 2.0, 2.2, 2.3, 2.35]);
+  const up = analyzeRetrace(lifted, CONFIG.retrace);
+  assert.ok(up.reclaim && up.ok && up.deepest > 0.78, 'dipped into the zone and is lifting out');
+  // Candles with no trades are left out by GMGN: four candles spread over hours are not "the last hour".
+  const gappy = falling.filter((_, i) => i < 12 || i === 15);
+  assert.ok(analyzeRetrace(gappy, CONFIG.retrace).volumeVsPeak < 0.05);
+});
+
+test('social: links are rebuilt from checked pieces, flags and well-known holders are counted', async () => {
+  const { socialOf } = await import('../src/social.js');
+  const s = socialOf(
+    { link: { twitter_username: 'good_coin', telegram: 'https://t.me/goodcoin', website: 'javascript:alert(1)' }, dev: { twitter_name_change_history: [1, 2], cto_flag: 1 } },
+    { image_dup: 1 },
+    [{ address: 'k', tags: ['kol'], twitter_username: '<b>ansem</b>' }, { address: 'gone', tags: ['kol'], end_holding_at: 5 }]);
+  assert.equal(s.x, 'https://x.com/good_coin');
+  assert.equal(s.tg, 'https://t.me/goodcoin');
+  assert.equal(s.web, undefined);
+  assert.equal(s.kols, 1);
+  assert.ok(s.line.includes('bansemb') && s.line.includes('community takeover'));
+  assert.deepEqual(s.flags, ['X account was renamed 2 times', 'Logo is also used by another coin']);
+  assert.equal(socialOf({ link: { twitter_username: 'https://evil.example/x' } }).x, undefined);
+  assert.deepEqual(socialOf().flags, ['No X, Telegram or website']);
+});
+
+test('rejected coins are remembered with the limit they failed', async (t) => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  t.after(() => { fake.server.close(); rmSync(dir, { recursive: true, force: true }); });
+  const config = structuredClone(CONFIG);
+  config.fresh.minVolume1h = 90_000;
+  const scanner = new Scanner({ api: new Gmgn({ apiKey: 'k', host: fake.url, limiter: new Limiter(1000, 1000) }), store: new Store(join(dir, 'state.json')), config });
+  await scanner.sweepFresh();
+  assert.deepEqual(scanner.rejects.fresh.map((r) => [r.symbol, r.stage, r.reasons]), [['SAMPLE-D', 'listing', ['1h volume $48.0k (min $90.0k)']]]);
+  await scanner.sweepSmart();
+  const bundled = scanner.rejects.smart.find((r) => r.mint === MINTS.bundled);
+  assert.ok(bundled.reasons.some((x) => x.startsWith('Bundler volume 62% (max 30%)')), bundled.reasons.join());
+  assert.equal(scanner.cache.get(MINTS.bundled).partial, true, 'failed on the cheap answers, so the expensive ones were not asked');
+  assert.ok(!fake.seen.some((r) => r.path === '/v1/market/token_top_holders' && r.query.get('address') === MINTS.bundled && !r.query.get('tag')));
 });
