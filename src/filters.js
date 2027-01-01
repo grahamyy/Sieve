@@ -1,9 +1,27 @@
 // The criteria you can change in the app. They control what gets scanned, alerted and listed.
+// Each screen's filters apply to that screen only.
+import { PAGES } from '../config.js';
 
 // fact: the number stored on each alert that this field is tested against.
 // Fields without a fact only steer the scanner.
 const field = (section, key, label, unit, min, max, fact, op) =>
   ({ id: `${section}.${key}`, section, key, label, unit, min, max, fact, op });
+
+// Safety limits. Every screen has its own set.
+const SAFETY = [
+  ['maxSingleHolder', 'Biggest holder', 'pct', 0.005, 1, 'topHolder', 'max'],
+  ['maxTop10', 'Top 10 holders', 'pct', 0.01, 1, 'top10', 'max'],
+  ['maxBundlerVolume', 'Bundler share of volume', 'pct', 0, 1, 'bundlerVolume', 'max'],
+  ['maxBundlerHold', 'Bundlers still hold', 'pct', 0, 1, 'bundlerHold', 'max'],
+  ['maxClusterHold', 'Same-funder cluster holds', 'pct', 0, 1, 'cluster', 'max'],
+  ['maxBlockZeroTotal', 'Block-zero buys, all', 'pct', 0, 1, 'blockZero', 'max'],
+  ['maxBlockZeroSingle', 'Block-zero buy, one wallet', 'pct', 0, 1, 'blockZeroSingle', 'max'],
+  ['maxFreshRate', 'Fresh wallets among holders', 'pct', 0, 1, 'freshRate', 'max'],
+  ['maxFreshHold', 'Fresh wallets hold', 'pct', 0, 1, 'freshHold', 'max'],
+  ['maxDevHold', 'Dev holds', 'pct', 0, 1, 'devHold', 'max'],
+  ['maxInsiderHold', 'Suspected insiders hold', 'pct', 0, 1, 'insiderHold', 'max'],
+  ['minLiquidityUsd', 'Liquidity at least', 'usd', 0, 10_000_000, 'liquidity', 'min'],
+];
 
 export const FIELDS = [
   field('smart', 'minWallets', 'Smart wallets still holding, at least', 'wallets', 1, 20, 'wallets', 'min'),
@@ -30,18 +48,8 @@ export const FIELDS = [
   field('fresh', 'minHolders', 'Holders at least', 'count', 0, 100_000, 'holders', 'min'),
   field('fresh', 'minBuyShare', 'Buys share of trades, at least', 'pct', 0, 1, 'buyShare', 'min'),
 
-  field('safety', 'maxSingleHolder', 'Biggest holder', 'pct', 0.005, 1, 'topHolder', 'max'),
-  field('safety', 'maxTop10', 'Top 10 holders', 'pct', 0.01, 1, 'top10', 'max'),
-  field('safety', 'maxBundlerVolume', 'Bundler share of volume', 'pct', 0, 1, 'bundlerVolume', 'max'),
-  field('safety', 'maxBundlerHold', 'Bundlers still hold', 'pct', 0, 1, 'bundlerHold', 'max'),
-  field('safety', 'maxClusterHold', 'Same-funder cluster holds', 'pct', 0, 1, 'cluster', 'max'),
-  field('safety', 'maxBlockZeroTotal', 'Block-zero buys, all', 'pct', 0, 1, 'blockZero', 'max'),
-  field('safety', 'maxBlockZeroSingle', 'Block-zero buy, one wallet', 'pct', 0, 1, 'blockZeroSingle', 'max'),
-  field('safety', 'maxFreshRate', 'Fresh wallets among holders', 'pct', 0, 1, 'freshRate', 'max'),
-  field('safety', 'maxFreshHold', 'Fresh wallets hold', 'pct', 0, 1, 'freshHold', 'max'),
-  field('safety', 'maxDevHold', 'Dev holds', 'pct', 0, 1, 'devHold', 'max'),
-  field('safety', 'maxInsiderHold', 'Suspected insiders hold', 'pct', 0, 1, 'insiderHold', 'max'),
-  field('safety', 'minLiquidityUsd', 'Liquidity at least', 'usd', 0, 10_000_000, 'liquidity', 'min'),
+  ...PAGES.flatMap((page) => SAFETY.map(([key, ...rest]) =>
+    ({ ...field(page, key, ...rest), id: `${page}.safety.${key}`, group: 'safety' }))),
 ];
 
 const BY_ID = new Map(FIELDS.map((f) => [f.id, f]));
@@ -67,11 +75,20 @@ export function cleanValues(input) {
   return { values, errors };
 }
 
-export const valuesOf = (config) => Object.fromEntries(FIELDS.map((f) => [f.id, config[f.section][f.key]]));
+const holder = (config, f) => (f.group ? config[f.section][f.group] : config[f.section]);
+export const valuesOf = (config) => Object.fromEntries(FIELDS.map((f) => [f.id, holder(config, f)[f.key]]));
+
+// Safety limits used to be one set for every screen. A saved one carries over to each.
+export const upgradeRules = (rules = {}) => Object.fromEntries(Object.entries(rules).flatMap(([id, v]) =>
+  (id.startsWith('safety.') ? PAGES.map((page) => [`${page}.${id}`, v]) : [[id, v]])));
+
+// What stays changed after putting one screen back to the original.
+export const withoutPage = (rules, page) =>
+  Object.fromEntries(Object.entries(rules).filter(([id]) => !id.startsWith(`${page}.`)));
 
 // Writes defaults plus your changes into the live config the scanner reads.
 export function applyRules(live, defaults, changed) {
-  for (const f of FIELDS) live[f.section][f.key] = changed[f.id] ?? defaults[f.section][f.key];
+  for (const f of FIELDS) holder(live, f)[f.key] = changed[f.id] ?? holder(defaults, f)[f.key];
 }
 
 // Returns the new set of changes from the defaults, or the reasons it is refused.
@@ -92,7 +109,7 @@ export function shows(signal, changed) {
   const facts = signal.facts ?? {};
   return FIELDS.every((f) => {
     const rule = changed[f.id];
-    if (rule === undefined || !f.fact || (f.section !== 'safety' && f.section !== signal.lane)) return true;
+    if (rule === undefined || !f.fact || f.section !== signal.lane) return true;
     if (facts[f.fact] === undefined) return true;
     if (f.key === 'minWallets' && facts.yours) return true; // your own wallet plus one other always counts
     return holds(f, facts[f.fact], rule);

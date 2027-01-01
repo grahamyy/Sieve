@@ -294,12 +294,11 @@ const read = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k))
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 try { localStorage.removeItem('sieveView'); localStorage.removeItem('sieveCode'); } catch {} // left over from an older version
 
-const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', safety: 'Safety (all tabs)' };
+const SECTIONS = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins', check: 'Check' };
 const UNITS = { pct: '%', usd: '$', min: 'min', hr: 'hours', x: 'x', fib: '', wallets: '', count: '' };
 const toShown = (f, v) => f.unit === 'pct' ? +(v * 100).toFixed(4) : f.unit === 'hr' ? +(v / 60).toFixed(2) : v;
 const fromShown = (f, v) => f.unit === 'pct' ? +(v / 100).toFixed(6) : f.unit === 'hr' ? Math.round(v * 60) : v;
-const sectionsFor = (page) => page === 'check' ? ['safety'] : [page, 'safety'];
-const fieldsFor = (page) => state.filters.fields.filter((f) => sectionsFor(page).includes(f.section));
+const fieldsFor = (page) => state.filters.fields.filter((f) => f.section === page);
 
 function closeFilters() { filtering = false; $('filters').replaceChildren(); render(); }
 
@@ -310,8 +309,10 @@ function openFilters() {
   const inputs = new Map();
   const msg = el('p', 'warn', '');
 
-  const cards = sectionsFor(page).map((section) => el('div', 'card', el('div', 'sym', SECTIONS[section]),
-    ...fieldsFor(page).filter((f) => f.section === section).map((f) => {
+  const own = fieldsFor(page);
+  const groups = [[SECTIONS[page], own.filter((f) => !f.group)], ['Safety', own.filter((f) => f.group === 'safety')]];
+  const cards = groups.filter(([, list]) => list.length).map(([title, list]) => el('div', 'card', el('div', 'sym', title),
+    ...list.map((f) => {
       const input = el('input', changed.includes(f.id) ? 'edited' : '');
       input.type = 'number';
       input.step = 'any';
@@ -348,10 +349,10 @@ function openFilters() {
   });
 
   $('filters').replaceChildren(
-    el('p', 'meta', 'These control what gets scanned, listed and alerted.'),
+    el('p', 'meta', `These apply to the ${SECTIONS[page]} screen only.`),
     ...cards,
     el('div', 'stack', msg, save,
-      button('Restore original filters', '', () => { if (confirm('Put every filter back to the original?')) send({ reset: true }); }),
+      button(`Restore original ${SECTIONS[page]} filters`, '', () => { if (confirm(`Put the ${SECTIONS[page]} filters back to the original?`)) send({ reset: page }); }),
       button('Close', '', closeFilters)));
   render();
   scrollTo(0, 0);

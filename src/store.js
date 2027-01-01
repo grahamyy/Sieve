@@ -30,6 +30,7 @@ export class Store {
       const first = old.quiet && sig.quiet === false;
       if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {} });
       if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false });
+      delete old.turnedBad; // it has just passed again
       if (sig.volume24h !== undefined) {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
@@ -54,10 +55,10 @@ export class Store {
   }
 
   // A coin that later fails the safety gate gets flagged on its old alerts.
-  flagRug(mint, fails) {
+  flagRug(mint, fails, lane) {
     let changed = false;
     for (const s of this.data.signals) {
-      if (s.mint === mint) { s.turnedBad = fails; changed = true; }
+      if (s.mint === mint && s.lane === lane) { s.turnedBad = fails; changed = true; }
     }
     if (changed) this.save();
   }

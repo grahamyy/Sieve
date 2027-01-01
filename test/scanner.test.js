@@ -12,7 +12,7 @@ import { TradeLog } from '../src/tradelog.js';
 import { isMint } from '../src/util.js';
 import { Scanner } from '../src/scanner.js';
 import { startFake, fakeData, MINTS } from './fake-gmgn.js';
-import { FIELDS, applyRules, mergeRules, shows, valuesOf } from '../src/filters.js';
+import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from '../src/filters.js';
 import { createServer } from 'node:http';
 
 const q = (address) => new URLSearchParams({ address });
@@ -117,7 +117,7 @@ test('full sweep against the pretend API: right alerts, bundled coin blocked', a
     assert.deepEqual(bands, ['50000-', '20000-50000', '5000-20000']);
     // The bundled coin must reach the safety gate and be turned away there.
     assert.ok(fake.seen.some((r) => r.path === '/v1/token/info' && r.query.get('address') === MINTS.bundled));
-    assert.equal(scanner.cache.get(MINTS.bundled).safety.verdict, 'reject');
+    assert.equal(scanner.cache.get(MINTS.bundled).safeties.smart.verdict, 'reject');
     const candle = fake.seen.find((r) => r.path === '/v1/market/token_kline');
     assert.ok(Number(candle.query.get('from')) > 1e12, 'candle times are sent in milliseconds');
     assert.ok(fake.seen.every((r) => r.key === 'test-key' && r.query.get('timestamp') && r.query.get('client_id')));
@@ -293,8 +293,8 @@ test('rules are validated, and going back to a default removes the change', () =
   const set = mergeRules(CONFIG, {}, { 'fresh.maxMarketCap': 250_000, 'smart.minWallets': 3.4, 'made.up': 1 });
   assert.deepEqual(set, { changed: { 'fresh.maxMarketCap': 250_000, 'smart.minWallets': 3 }, errors: [] });
   assert.deepEqual(mergeRules(CONFIG, set.changed, { 'smart.minWallets': 1 }).changed, { 'fresh.maxMarketCap': 250_000 });
-  assert.ok(mergeRules(CONFIG, {}, { 'safety.maxSingleHolder': 7 }).errors.length);
-  assert.ok(mergeRules(CONFIG, {}, { 'safety.maxTop10': '0.5' }).errors.length);
+  assert.ok(mergeRules(CONFIG, {}, { 'fresh.safety.maxSingleHolder': 7 }).errors.length);
+  assert.ok(mergeRules(CONFIG, {}, { 'fresh.safety.maxTop10': '0.5' }).errors.length);
   assert.ok(mergeRules(CONFIG, {}, { 'retrace.zoneLow': 0.9 }).errors.length, 'zone low above zone high');
 
   const live = structuredClone(CONFIG);
@@ -304,11 +304,50 @@ test('rules are validated, and going back to a default removes the change', () =
   assert.deepEqual(live, CONFIG);
 });
 
+test('each screen keeps its own safety limits', () => {
+  const { changed } = mergeRules(CONFIG, {}, { 'fresh.safety.maxTop10': 0.6 });
+  const live = structuredClone(CONFIG);
+  applyRules(live, CONFIG, changed);
+  assert.equal(live.fresh.safety.maxTop10, 0.6);
+  for (const page of ['smart', 'retrace', 'check']) assert.equal(live[page].safety.maxTop10, 0.3, page);
+  // A limit saved when they were shared carries over to every screen, once.
+  const old = upgradeRules({ 'safety.maxTop10': 0.5, 'fresh.maxAgeMin': 60 });
+  assert.equal(Object.keys(old).length, 5);
+  assert.equal(old['retrace.safety.maxTop10'], 0.5);
+  assert.deepEqual(upgradeRules(old), old);
+  assert.deepEqual(Object.keys(withoutPage(old, 'fresh')).sort(), ['check.safety.maxTop10', 'retrace.safety.maxTop10', 'smart.safety.maxTop10']);
+});
+
+test('loosening one screen\'s safety limits does not let coins into another', async () => {
+  const fake = await startFake();
+  const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
+  try {
+    const config = structuredClone(CONFIG);
+    const store = new Store(join(dir, 'state.json'));
+    const scanner = new Scanner({
+      api: new Gmgn({ apiKey: 'k', host: fake.url, limiter: new Limiter(1000, 1000) }),
+      store, config, notify: async () => {},
+    });
+    const verdict = async (page) => (await scanner.inspect(MINTS.bundled, {}, { page })).safety.verdict;
+    assert.equal(await verdict('fresh'), 'reject');
+    const open = Object.fromEntries(Object.keys(config.fresh.safety).map((k) => [k, k.startsWith('min') ? 0 : 1e9]));
+    Object.assign(config.fresh.safety, open, { blockZeroSeconds: 2, minClusterSize: 3 });
+    scanner.rulesChanged(['fresh']);
+    assert.equal(await verdict('fresh'), 'pass');
+    assert.equal(await verdict('smart'), 'reject');
+    assert.equal(await verdict('retrace'), 'reject');
+  } finally {
+    fake.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('changed filters hide alerts that no longer fit', () => {
   const coin = { lane: 'fresh', facts: { marketCap: 60_000, topHolder: 0.03, holders: 200 } };
   assert.ok(shows(coin, {}));
   assert.ok(!shows(coin, { 'fresh.maxMarketCap': 50_000 }));
-  assert.ok(!shows(coin, { 'safety.maxSingleHolder': 0.02 }));
+  assert.ok(!shows(coin, { 'fresh.safety.maxSingleHolder': 0.02 }));
+  assert.ok(shows(coin, { 'retrace.safety.maxSingleHolder': 0.02 }), 'another screen\'s safety limit does not apply');
   assert.ok(!shows(coin, { 'fresh.minHolders': 300 }));
   assert.ok(shows(coin, { 'retrace.maxMarketCap': 50_000 }), 'another tab setting does not apply');
   assert.ok(shows(coin, { 'fresh.minSwaps1h': 1 }), 'no number: older alerts survive a change');

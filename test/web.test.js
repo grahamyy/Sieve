@@ -136,7 +136,7 @@ test('filters save without a code, are validated, and only accept JSON', async (
   const rules = (body) => visit(app.url, '/api/rules', JSON.stringify(body));
   const state = async () => JSON.parse((await visit(app.url, '/api/state')).text);
 
-  assert.equal((await rules({ values: { 'safety.maxTop10': 9 } })).status, 400);
+  assert.equal((await rules({ values: { 'fresh.safety.maxTop10': 9 } })).status, 400);
   assert.equal((await rules({ values: { 'fresh.maxMarketCap': 200_000 } })).status, 200);
   const after = await state();
   assert.equal(after.filters.rules['fresh.maxMarketCap'], 200_000);
@@ -146,8 +146,13 @@ test('filters save without a code, are validated, and only accept JSON', async (
   const form = await fetch(`${app.url}/api/rules`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '{"reset":true}' });
   assert.equal(form.status, 404);
 
-  assert.equal((await rules({ reset: true })).status, 200);
-  assert.equal((await state()).filters.rules['fresh.maxMarketCap'], 100_000);
+  // Restoring one screen leaves the others' changes alone.
+  assert.equal((await rules({ values: { 'retrace.safety.maxTop10': 0.5 } })).status, 200);
+  assert.equal((await rules({ reset: true })).status, 400);
+  assert.equal((await rules({ reset: 'fresh' })).status, 200);
+  const restored = await state();
+  assert.equal(restored.filters.rules['fresh.maxMarketCap'], 100_000);
+  assert.deepEqual(restored.filters.changed, ['retrace.safety.maxTop10']);
 });
 
 test('smart buys list only coins inside the window that wallets still hold, compressed', async (t) => {

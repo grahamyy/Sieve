@@ -1,4 +1,5 @@
 import { assess, obviousReject } from './safety.js';
+import { PAGES } from '../config.js';
 import {
   smartSignals, confirmHolding, snapshotTrades, tradeKey, analyzeRetrace, retraceCandidate, freshStats, freshMisses, score,
 } from './lanes.js';
@@ -61,24 +62,26 @@ export class Scanner {
     }
   }
 
-  // Full safety check, cached so the free request budget goes further.
-  async inspect(mint, listing = {}, { fresh = false } = {}) {
+  // Full safety check, cached so the free request budget goes further. A coin is judged
+  // against every screen's limits at once, so a second screen costs no extra requests.
+  async inspect(mint, listing = {}, { page = 'check', fresh = false } = {}) {
     const hit = this.cache.get(mint);
-    const ttl = hit?.safety.verdict === 'reject' ? 1800 : 240;
-    if (!fresh && hit && nowSec() - hit.at < ttl) return hit;
+    const ttl = hit?.safeties[page].verdict === 'reject' ? 1800 : 240;
+    if (!fresh && hit && nowSec() - hit.at < ttl) return { ...hit, safety: hit.safeties[page] };
 
     const row = { ...this.listings.get(mint), ...listing };
     const info = await this.api.info(mint);
     const security = await this.api.security(mint);
     const holders = await this.api.holders(mint);
     const traders = await this.api.traders(mint);
-    const safety = assess({ mint, info, security, listing: row, holders, traders }, this.config.safety);
-    const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safety };
+    const data = { mint, info, security, listing: row, holders, traders };
+    const safeties = Object.fromEntries(PAGES.map((p) => [p, assess(data, this.config[p].safety)]));
+    const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safeties };
     this.cache.set(mint, result);
-    this.verdicts[safety.verdict] = (this.verdicts[safety.verdict] || 0) + 1;
+    this.verdicts[safeties[page].verdict] = (this.verdicts[safeties[page].verdict] || 0) + 1;
     if (this.cache.size > 300) this.cache.delete(this.cache.keys().next().value);
-    if (safety.verdict === 'reject') this.store.flagRug(mint, safety.fails);
-    return result;
+    for (const p of PAGES) if (safeties[p].verdict === 'reject') this.store.flagRug(mint, safeties[p].fails, p);
+    return { ...result, safety: safeties[page] };
   }
 
   async emit(lane, got, { strength, why, symbol, price, facts = {}, extra = {} }) {
@@ -90,7 +93,7 @@ export class Scanner {
       price: price ?? priceOf(info),
       marketCap: marketCapOf(info),
       supply: supplyOf(info),
-      score: score(strength, safety.metrics, this.config.safety),
+      score: score(strength, safety.metrics, this.config[lane].safety),
       why,
       warnings: safety.warnings,
       facts: { ...safety.metrics, marketCap: marketCapOf(info), ...facts },
@@ -168,7 +171,7 @@ export class Scanner {
   // Which coins need the full check now (lowest first), or null for not yet.
   smartRank(s, now) {
     const row = this.listings.get(s.mint);
-    if (row && (num(row.market_cap ?? row.usd_market_cap) > this.config.smart.maxMarketCap || obviousReject(row, this.config.safety))) {
+    if (row && (num(row.market_cap ?? row.usd_market_cap) > this.config.smart.maxMarketCap || obviousReject(row, this.config.smart.safety))) {
       this.smartChecked.set(s.mint, { at: now, key: walletsKey(s), ok: false });
       return null;
     }
@@ -196,7 +199,7 @@ export class Scanner {
     const mark = { at: nowSec(), key: walletsKey(s), ok: false };
     this.smartChecked.set(s.mint, mark);
     let got;
-    try { got = await this.inspect(s.mint); } catch (e) {
+    try { got = await this.inspect(s.mint, {}, { page: 'smart' }); } catch (e) {
       if (/Rate limited/.test(e.message)) { // try again soon, not in two hours
         if (before) this.smartChecked.set(s.mint, before); else this.smartChecked.delete(s.mint);
       }
@@ -243,7 +246,7 @@ export class Scanner {
     const cfg = this.config.smart;
     const rows = this.remember(await this.api.smartCoins({ max_marketcap: cfg.maxMarketCap }));
     const due = rows.filter((r) => isMint(r.address) && num(r.smart_degen_count) >= cfg.minWallets
-      && !(num(r.market_cap) > cfg.maxMarketCap) && !obviousReject(r, this.config.safety)
+      && !(num(r.market_cap) > cfg.maxMarketCap) && !obviousReject(r, this.config.smart.safety)
       && nowSec() - (this.backfilled.get(r.address) ?? 0) >= BACKFILL_AGAIN);
     const seen = { rows: 0, inWindow: 0, stillHolding: 0 };
     await this.forEachCoin(due, async (r) => {
@@ -307,14 +310,14 @@ export class Scanner {
     const all = await this.retraceRows();
     let inZone = 0;
     const rows = all
-      .filter((r) => isMint(r.address) && retraceCandidate(r, cfg) && due(r) && !obviousReject(r, this.config.safety));
+      .filter((r) => isMint(r.address) && retraceCandidate(r, cfg) && due(r) && !obviousReject(r, this.config.retrace.safety));
     await this.forEachCoin(rows, async (row) => {
       const r = await this.retraceFor(row.address);
       const highVolume = num(row.volume) >= cfg.highVolume24h;
       if (!highVolume) this.quietChecked.set(row.address, nowSec());
       if (!r?.ok) return;
       inZone++;
-      const got = await this.inspect(row.address, row);
+      const got = await this.inspect(row.address, row, { page: 'retrace' });
       await this.emit('retrace', got, {
         symbol: row.symbol,
         price: r.price,
@@ -335,12 +338,19 @@ export class Scanner {
     const cfg = this.config.fresh;
     const rows = await this.api.newCoins({ max_marketcap: cfg.maxMarketCap, min_marketcap: cfg.minMarketCap, min_holder_count: cfg.minHolders });
     let inspected = 0;
+    const blocked = {}; // which filter turned coins away, for the logs
     await this.forEachCoin(this.remember(rows), async (row) => {
       if (!isMint(row.address)) return;
       const s = freshStats(row, nowSec());
-      if (freshMisses(s, cfg).length || obviousReject(row, this.config.safety)) return;
+      const misses = freshMisses(s, cfg);
+      if (obviousReject(row, cfg.safety)) misses.push('safety');
+      for (const miss of misses) {
+        const name = ['market cap', 'age', '1h volume', '1h trades', 'holders', 'not enough buyers', 'safety'].find((n) => miss.startsWith(n));
+        blocked[name] = (blocked[name] || 0) + 1;
+      }
+      if (misses.length) return;
       inspected++;
-      const got = await this.inspect(row.address, row);
+      const got = await this.inspect(row.address, row, { page: 'fresh' });
       await this.emit('fresh', got, {
         symbol: row.symbol,
         facts: { ageMin: s.ageMin, volume1h: s.volume1h, swaps1h: s.swaps1h, holders: s.holders, buyShare: s.buyShare },
@@ -352,7 +362,7 @@ export class Scanner {
         ],
       });
     });
-    return { listed: rows.length, inspected };
+    return { listed: rows.length, inspected, blocked };
   }
 
   async sweepOutcomes() {
@@ -392,7 +402,7 @@ export class Scanner {
 
   // "Why did / didn't it catch this coin?"
   async explain(mint) {
-    const got = await this.inspect(mint, {}, { fresh: true });
+    const got = await this.inspect(mint, {}, { page: 'check', fresh: true });
     const retrace = await this.retraceFor(mint);
     const { info, safety } = got;
     return {
@@ -429,13 +439,17 @@ export class Scanner {
     return best;
   }
 
-  // New rules make old verdicts stale, and the next refresh should run straight away.
-  rulesChanged() {
+  // New rules make old verdicts stale. Only the screens that changed start over, and
+  // their next refresh runs straight away.
+  rulesChanged(pages = PAGES) {
+    if (!pages.length) return;
     this.cache.clear();
-    this.quietChecked.clear();
-    this.smartChecked.clear();
-    this.backfilled.clear();
-    this.ranAt = {};
+    if (pages.includes('retrace')) this.quietChecked.clear();
+    if (pages.includes('smart')) {
+      this.smartChecked.clear();
+      this.backfilled.clear();
+    }
+    for (const page of pages) delete this.ranAt[page];
   }
 
   // One scan per page at a time: a second caller joins the one already running.

@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
-import { CONFIG, EXAMPLE_WINNERS } from './config.js';
+import { CONFIG, EXAMPLE_WINNERS, PAGES } from './config.js';
 import { loadEnv, makeApi } from './src/env.js';
 import { Store } from './src/store.js';
 import { Scanner, REFRESH_GAP, CHART_FRAMES } from './src/scanner.js';
@@ -13,7 +13,7 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
-import { FIELDS, applyRules, mergeRules, shows, valuesOf } from './src/filters.js';
+import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
 loadEnv(root('./.env'));
@@ -42,7 +42,7 @@ if (HOSTED && key && !process.env.NTFY_TOPIC) {
 }
 const notifier = makeNotifier();
 // Your saved filter rules on top of the defaults. The scanner reads this object live.
-const rules = mergeRules(CONFIG, store.data.rules, {}).changed;
+const rules = mergeRules(CONFIG, upgradeRules(store.data.rules), {}).changed;
 const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
@@ -170,18 +170,23 @@ async function handle(req, res) {
       return send(res, 200, { skipped: !scan, status: scanner.status[body.lane] });
     }
     if (pathname === '/api/rules') {
-      const { changed, errors } = mergeRules(CONFIG, body.reset ? {} : store.data.rules, body.reset ? {} : body.values);
+      if (body.reset !== undefined && !PAGES.includes(body.reset)) return send(res, 400, { error: 'Reload the page and try again' });
+      const current = body.reset ? withoutPage(store.data.rules, body.reset) : store.data.rules;
+      const { changed, errors } = mergeRules(CONFIG, current, body.reset ? {} : body.values);
       if (errors.length) return send(res, 400, { error: errors.join('. ') });
       const highlight = live.retrace.highVolume24h;
+      const before = valuesOf(live);
       store.data.rules = changed;
       applyRules(live, CONFIG, changed);
+      const after = valuesOf(live);
+      const edited = new Set(FIELDS.filter((f) => before[f.id] !== after[f.id]).map((f) => f.section));
       if (live.retrace.highVolume24h !== highlight) {
         for (const s of store.data.signals) {
           if (s.volume24h !== undefined) s.highVolume = s.volume24h >= live.retrace.highVolume24h;
         }
       }
       store.save();
-      scanner.rulesChanged();
+      scanner.rulesChanged([...edited]);
       return send(res, 200, { rules: valuesOf(live) });
     }
     if (pathname === '/api/learn') {

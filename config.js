@@ -51,6 +51,7 @@ export const CONFIG = {
     minHolders: 100,
     minBuyShare: 0.52,          // buys / (buys + sells)
   },
+  check: {},                    // the Check tab has no scan filters, only safety limits
   timing: {                     // seconds between sweeps
     smart: 15,
     fresh: 30,
@@ -60,6 +61,11 @@ export const CONFIG = {
     outcomes: 120,
   },
 };
+
+// Every screen gets its own copy of the safety limits above, so changing one screen's
+// filters leaves the others alone.
+export const PAGES = ['smart', 'retrace', 'fresh', 'check'];
+for (const page of PAGES) CONFIG[page].safety = { ...CONFIG.safety };
 
 export const EXAMPLE_WINNERS = [
   '6tnF34oy1V414TLG5ESR7k1JpfVVgtUe2BgCVFh2rKgR',

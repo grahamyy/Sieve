@@ -10,6 +10,9 @@ A Solana memecoin scanner with three setups and one safety gate.
 
 ## Safety gate (every alert must pass)
 
+Each screen (Smart buys, .786, New <100k, Check) has its own copy of these limits in its
+Filters panel, so changing one screen leaves the others alone.
+
 Rejects: any wallet over 5%, top 10 over 30%, heavy bundling, wallets sharing one funder,
 big buys in the first 2 seconds, many fresh wallets, mint or freeze authority still live,
 thin liquidity, wash trading, high rug ratio. If required data is missing the coin is
