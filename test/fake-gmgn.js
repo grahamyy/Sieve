@@ -54,6 +54,10 @@ export function fakeData(path, q) {
   if (path === '/v1/market/rank' && q.get('order_by') === 'smart_degen_count') {
     return { code: 0, data: { rank: [{ address: MINTS.older, symbol: 'SAMPLE-F', market_cap: 100_000, smart_degen_count: 3 }] } };
   }
+  if (path === '/v1/market/rank' && q.get('interval') === '1h') {
+    return { code: 0, data: { rank: [{ address: MINTS.fresh, symbol: 'SAMPLE-D', market_cap: 62_000, creation_timestamp: now() - 1500,
+      volume: 48_000, swaps: 640, holder_count: 310, buys: 390, sells: 250, smart_degen_count: 2 }] } };
+  }
   if (path === '/v1/market/rank') {
     // The real route wraps the list in a second envelope.
     const rank = [
@@ -70,10 +74,6 @@ export function fakeData(path, q) {
       time: (start + i * 900) * 1000, open: String(c), close: String(c), high: String(c), low: String(c),
       amount: String((i < 6 ? 60_000 : 4_000) * (mint === MINTS.quiet ? 0.03 : 1)),
     })) };
-  }
-  if (path === '/v1/trenches') {
-    return { completed: [{ address: MINTS.fresh, symbol: 'SAMPLE-D', usd_market_cap: 62_000, created_timestamp: now() - 1500,
-      volume_1h: 48_000, swaps_1h: 640, holder_count: 310, buys_24h: 390, sells_24h: 250, smart_degen_count: 2 }], pump: [], new_creation: [] };
   }
   if (path === '/v1/user/wallet_activity') return { activities: [] };
   return null;

@@ -122,14 +122,15 @@ export function retraceCandidate(row, cfg) {
 // ---- 3. Brand new, under 100k, with real traction ----
 
 export function freshStats(row, now) {
-  const buys = first(num(row.buys_24h), num(row.buys));
-  const sells = first(num(row.sells_24h), num(row.sells));
-  const created = first(num(row.created_timestamp), num(row.creation_timestamp));
+  // The row comes from a one-hour ranking, so volume, swaps, buys and sells are that hour's.
+  const buys = num(row.buys);
+  const sells = num(row.sells);
+  const created = first(num(row.creation_timestamp), num(row.created_timestamp));
   return {
-    marketCap: first(num(row.usd_market_cap), num(row.market_cap)),
+    marketCap: num(row.market_cap),
     ageMin: created ? Math.round((now - toSec(created)) / 60) : undefined,
-    volume1h: num(row.volume_1h),
-    swaps1h: num(row.swaps_1h),
+    volume1h: num(row.volume),
+    swaps1h: num(row.swaps),
     holders: num(row.holder_count),
     buyShare: buys + sells > 0 ? buys / (buys + sells) : undefined,
     smart: num(row.smart_degen_count) || 0,

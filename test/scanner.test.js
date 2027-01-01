@@ -86,10 +86,10 @@ test('retrace: in the zone only after a real run, pullback and volume fade', () 
 });
 
 test('new lane excludes coins at or above the market cap ceiling', () => {
-  const row = fakeData('/v1/trenches', q('')).completed[0];
+  const row = fakeData('/v1/market/rank', new URLSearchParams({ interval: '1h' })).data.rank[0];
   const now = Math.floor(Date.now() / 1000);
   assert.deepEqual(freshMisses(freshStats(row, now), CONFIG.fresh), []);
-  assert.ok(freshMisses(freshStats({ ...row, usd_market_cap: 150_000 }, now), CONFIG.fresh).length);
+  assert.ok(freshMisses(freshStats({ ...row, market_cap: 150_000 }, now), CONFIG.fresh).length);
 });
 
 test('double envelope is unwrapped and errors are raised', () => {
@@ -113,7 +113,7 @@ test('full sweep against the pretend API: right alerts, bundled coin blocked', a
     assert.deepEqual(sent.map((s) => `${s.lane}:${s.symbol}`).sort(), ['fresh:SAMPLE-D', 'retrace:SAMPLE-C', 'retrace:SAMPLE-E', 'smart:SAMPLE-A']);
     assert.equal(sent.find((s) => s.symbol === 'SAMPLE-C').highVolume, true);
     assert.equal(sent.find((s) => s.symbol === 'SAMPLE-E').highVolume, false);
-    const bands = fake.seen.filter((r) => r.path === '/v1/market/rank').map((r) => `${r.query.get('min_volume')}-${r.query.get('max_volume') ?? ''}`);
+    const bands = fake.seen.filter((r) => r.path === '/v1/market/rank' && r.query.get('interval') === '24h').map((r) => `${r.query.get('min_volume')}-${r.query.get('max_volume') ?? ''}`);
     assert.deepEqual(bands, ['50000-', '20000-50000', '5000-20000']);
     // The bundled coin must reach the safety gate and be turned away there.
     assert.ok(fake.seen.some((r) => r.path === '/v1/token/info' && r.query.get('address') === MINTS.bundled));
@@ -279,8 +279,8 @@ test('refresh scans one page only, joins a running scan and ignores rapid taps',
   assert.ok(scanner.status.fresh.okAt);
   assert.equal(scanner.refresh('fresh'), null);
   const paths = new Set(fake.seen.map((r) => r.path));
-  assert.ok(paths.has('/v1/trenches'));
-  assert.ok(!paths.has('/v1/user/smartmoney') && !paths.has('/v1/market/rank'), 'other pages were not scanned');
+  assert.ok(paths.has('/v1/market/rank'));
+  assert.ok(!paths.has('/v1/user/smartmoney') && !fake.seen.some((r) => r.query.get('interval') === '24h'), 'other pages were not scanned');
 });
 
 test('every filter field points at a real setting', () => {

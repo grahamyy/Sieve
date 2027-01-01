@@ -133,14 +133,14 @@ export class Gmgn {
     return d?.rank ?? [];
   }
 
-  async newCoins(filters) {
-    const section = { filters: ['offchain', 'onchain'], launchpad_platform_v2: true, limit: 80, ...filters };
-    const d = await this.request('POST', '/v1/trenches', {
-      query: { chain: CHAIN },
-      body: { version: 'v2', new_creation: section, near_completion: section, completed: section },
+  // Small, young coins ranked by the last hour's trading, with that hour's numbers.
+  // (GMGN's new-coin list only reports 24h totals, so it cannot answer "last hour".)
+  async newCoins(range = {}) {
+    const d = await this.request('GET', '/v1/market/rank', {
+      query: { chain: CHAIN, interval: '1h', order_by: 'volume', direction: 'desc', limit: 100, filters: ['renounced', 'frozen'], ...range },
       weight: 3,
     });
-    return [...(d?.new_creation ?? []), ...(d?.pump ?? d?.near_completion ?? []), ...(d?.completed ?? [])];
+    return d?.rank ?? [];
   }
 
   async candles(address, resolution, fromSec, toSec, urgent = false) {

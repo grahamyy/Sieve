@@ -336,7 +336,9 @@ export class Scanner {
 
   async sweepFresh() {
     const cfg = this.config.fresh;
-    const rows = await this.api.newCoins({ max_marketcap: cfg.maxMarketCap, min_marketcap: cfg.minMarketCap, min_holder_count: cfg.minHolders });
+    const rows = await this.api.newCoins({
+      max_marketcap: cfg.maxMarketCap, min_marketcap: cfg.minMarketCap, min_holder_count: cfg.minHolders, max_created: `${cfg.maxAgeMin}m`,
+    });
     let inspected = 0;
     const blocked = {}; // which filter turned coins away, for the logs
     if (rows.length && !this.sampledFresh) {
