@@ -16,12 +16,12 @@ const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_ho
 // Smart buys: a long look-back finds many coins, so only a few get the full check per
 // sweep. That keeps the live feed (which only reaches back minutes) read often.
 const SMART_CHECKS = 4;
-const RECHECK = { changed: 2 * 60, listed: 20 * 60, other: 2 * 3600 };
+const RECHECK = { changed: 2 * 60, listed: 20 * 60, soft: 10 * 60, other: 2 * 3600 };
+const LISTING_FRESH = 15 * 60; // a listing row older than this is not trusted for safety numbers
 const BACKFILL_AGAIN = 2 * 3600;
 const PUSH_IF_BOUGHT_WITHIN = 3600; // older buys are listed without a phone alert
 const PUSH_MIN_WALLETS = 2; // so are coins only one smart wallet holds
 const walletsKey = (s) => `${s.wallets.length}:${s.lastBuy}:${Math.round(s.totalUsd)}`;
-const keyOf = (t) => (t.snap ? `snap:${t.maker}:${t.base_address}:${t.side}` : tradeKey(t));
 const WATCH_BELOW_USD = 500; // one smart wallet with less than this in is only worth watching
 const REJECTS_KEPT = 60;
 const slimTrade = (t) => ({
@@ -42,8 +42,6 @@ export class Scanner {
   constructor({ api, store, config, notify = async () => {}, tradeLog, study }) {
     Object.assign(this, { api, store, config, notify, tradeLog, study });
     this.trades = new Map();
-    this.pairs = new Map(); // wallet:coin -> its trade keys
-    this.snapped = new Map(); // wallet:coin -> when its position was last read from holders
     this.smartChecked = new Map();
     this.backfilled = new Map();
     this.cache = new Map();
@@ -78,7 +76,7 @@ export class Scanner {
     const usable = hit && !(hit.partial && mine.verdict !== 'reject');
     if (!fresh && usable && nowSec() - hit.at < ttl) return { ...hit, safety: mine };
 
-    const row = { ...this.listings.get(mint), ...listing };
+    const row = { ...this.freshRow(mint), ...listing };
     const info = await this.api.info(mint);
     const security = await this.api.security(mint);
     const judge = (data) => Object.fromEntries(PAGES.map((p) => [p, assess(data, this.config[p].safety)]));
@@ -115,12 +113,13 @@ export class Scanner {
     const name = String(info.symbol || symbol || mint.slice(0, 4)).slice(0, 24);
     // A check cut short on a cheap failure never asked for the holder lists, so their gaps mean nothing.
     const reasons = [...safety.fails, ...(got.partial ? [] : safety.unknown.map((u) => `No data: ${u}`))];
-    if ((social.kols ?? 0) < (cfg.minKols ?? 0)) reasons.push(`Well-known wallets holding ${social.kols} (min ${cfg.minKols})`);
+    // Well-known holders are read from the holder list, which a cut-short check never fetched.
+    if (!got.partial && (social.kols ?? 0) < (cfg.minKols ?? 0)) reasons.push(`Well-known wallets holding ${social.kols} (min ${cfg.minKols})`);
     if (social.flags.length > (cfg.maxSocialFlags ?? 10)) reasons.push(`Social red flags ${social.flags.length} (max ${cfg.maxSocialFlags})`);
     if (reasons.length) {
       // A near miss: one limit failed, and by less than a quarter.
       const failed = safety.checks.filter((c) => c.status === 'fail');
-      const near = reasons.length === 1 && failed.length === 1 && failed[0].over !== undefined && failed[0].over <= 1.25;
+      const near = !got.partial && reasons.length === 1 && failed.length === 1 && failed[0].over !== undefined && failed[0].over <= 1.25;
       this.noteReject(lane, mint, { symbol: name, marketCap: marketCapOf(info), stage: 'full check', reasons, near });
       return false;
     }
@@ -133,7 +132,7 @@ export class Scanner {
       score: score(strength, safety.metrics, cfg.safety),
       why,
       warnings: [...safety.warnings, ...social.flags],
-      social: { x: social.x, tg: social.tg, web: social.web, line: social.line },
+      social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
       facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, ...facts },
       ...extra,
     };
@@ -146,7 +145,8 @@ export class Scanner {
   }
 
   remember(rows) {
-    for (const r of rows) this.listings.set(r.address, r);
+    const now = nowSec();
+    for (const r of rows) { r.seenAt = now; this.listings.set(r.address, r); }
     while (this.listings.size > 2000) this.listings.delete(this.listings.keys().next().value);
     return rows;
   }
@@ -168,37 +168,18 @@ export class Scanner {
     const added = [];
     for (const t of list) {
       if (!isMint(t.base_address) || !t.maker) continue;
-      const pair = `${t.maker}:${t.base_address}`;
-      const snapped = this.snapped.get(pair) ?? 0;
-      const key = keyOf(t);
-      if (t.snap && t.old) {
-        // The position began before the window. Its recent buys are already here from
-        // the live feed and must stay; only what it has sold is taken from the snapshot.
-        if (t.side !== 'sell' || this.trades.get(key)?.snap >= t.snap) continue;
-      } else if (t.snap) {
-        if (t.snap < snapped) continue;
-        if (t.snap > snapped) {
-          for (const k of this.pairs.get(pair) ?? []) this.trades.delete(k);
-          this.pairs.delete(pair);
-          this.snapped.set(pair, t.snap);
-        }
-        if (this.trades.has(key)) continue;
-      } else if (toSec(num(t.timestamp)) <= snapped || this.trades.has(key)) continue;
+      if (t.snap && t.side !== 'hold') continue; // an older version's record; the next history fill replaces it
+      const key = tradeKey(t);
+      const have = this.trades.get(key);
+      // A wallet's position is re-read now and then: the newest reading stands.
+      if (have && !(t.side === 'hold' && t.snap > have.snap)) continue;
       this.trades.set(key, t);
-      if (!this.pairs.has(pair)) this.pairs.set(pair, new Set());
-      this.pairs.get(pair).add(key);
       added.push(t);
     }
     const cutoff = nowSec() - (Math.max(this.config.smart.windowMin, 36 * 60) + 60) * 60;
-    for (const [key, t] of this.trades) {
-      if (toSec(num(t.timestamp)) >= cutoff) continue;
-      this.trades.delete(key);
-      const pair = `${t.maker}:${t.base_address}`;
-      this.pairs.get(pair)?.delete(key);
-      if (!this.pairs.get(pair)?.size) { this.pairs.delete(pair); this.snapped.delete(pair); }
-    }
+    for (const [key, t] of this.trades) if (toSec(num(t.timestamp)) < cutoff) this.trades.delete(key);
     // Trades already too old were dropped again just now: do not report (or store) them.
-    return added.filter((t) => this.trades.get(keyOf(t)) === t);
+    return added.filter((t) => this.trades.get(tradeKey(t)) === t);
   }
 
   keep(list) {
@@ -215,17 +196,33 @@ export class Scanner {
 
   // Which coins need the full check now (lowest first), or null for not yet.
   smartRank(s, now) {
-    const row = this.listings.get(s.mint);
-    if (row && (num(row.market_cap ?? row.usd_market_cap) > this.config.smart.maxMarketCap || obviousReject(row, this.config.smart.safety).length)) {
-      const why = obviousReject(row, this.config.smart.safety);
-      if (why.length) this.noteReject('smart', s.mint, { symbol: s.symbol, marketCap: num(row.market_cap), stage: 'listing', reasons: why });
-      this.smartChecked.set(s.mint, { at: now, key: walletsKey(s), ok: false });
+    const row = this.freshRow(s.mint);
+    const overCap = row && num(row.market_cap ?? row.usd_market_cap) > this.config.smart.maxMarketCap;
+    const why = row ? obviousReject(row, this.config.smart.safety) : [];
+    if (overCap || why.length) {
+      if (overCap) this.leave(s.mint, now, 'cap');
+      else this.noteReject('smart', s.mint, { symbol: s.symbol, marketCap: num(row.market_cap), stage: 'listing', reasons: why });
+      this.smartChecked.set(s.mint, { at: now, key: walletsKey(s), ok: false, soft: true });
       return null;
     }
     const last = this.smartChecked.get(s.mint);
     if (!last) return 0;
     if (last.key !== walletsKey(s) && now - last.at >= RECHECK.changed) return 1;
-    return now - last.at >= (last.ok ? RECHECK.listed : RECHECK.other) ? 2 : null;
+    // A coin turned away on a number that drifts (liquidity, holder shares) is looked at again soon.
+    return now - last.at >= (last.ok ? RECHECK.listed : last.soft ? RECHECK.soft : RECHECK.other) ? 2 : null;
+  }
+
+  // The latest listing row for a coin, unless it is too old to trust.
+  freshRow(mint) {
+    const row = this.listings.get(mint);
+    return row && nowSec() - (row.seenAt ?? 0) <= LISTING_FRESH ? row : undefined;
+  }
+
+  // Takes a coin off the Smart list. If you were alerted to it and its wallets sold, you are told.
+  leave(mint, now, reason = 'sold') {
+    for (const s of this.store.setExited(mint, now, reason)) {
+      if (reason === 'sold' && !s.quiet) this.notify({ ...s, exit: true, why: ['The smart wallets behind this alert have sold.'] }).catch(() => {});
+    }
   }
 
   // Coins whose wallets have since sold come off the Smart buys list.
@@ -233,13 +230,10 @@ export class Scanner {
     const holding = new Set(signals.map((s) => s.mint));
     const known = new Set([...this.trades.values()].map((t) => t.base_address));
     const since = now - this.config.smart.windowMin * 60;
-    for (const s of this.store.data.signals) {
-      if (s.lane === 'smart' && !s.exited && s.lastBuy >= since && known.has(s.mint) && !holding.has(s.mint)) {
-        // You were alerted to this coin, so you are told when the wallets leave it.
-        if (!s.quiet) this.notify({ ...s, exit: true, why: ['The smart wallets behind this alert have sold.'] }).catch(() => {});
-        this.store.setExited(s.mint, now);
-      }
-    }
+    const gone = new Set(this.store.data.signals
+      .filter((s) => s.lane === 'smart' && !s.exited && s.lastBuy >= since && known.has(s.mint) && !holding.has(s.mint))
+      .map((s) => s.mint));
+    for (const mint of gone) this.leave(mint, now);
   }
 
   async checkSmart(s) {
@@ -247,25 +241,29 @@ export class Scanner {
     const before = this.smartChecked.get(s.mint);
     const mark = { at: nowSec(), key: walletsKey(s), ok: false };
     this.smartChecked.set(s.mint, mark);
-    let got;
-    try { got = await this.inspect(s.mint, {}, { page: 'smart' }); } catch (e) {
+    let got, rows;
+    try {
+      got = await this.inspect(s.mint, {}, { page: 'smart' });
+      rows = [...got.holders, ...got.traders];
+      // A small buyer is in neither top-100 list. The coin's smart-wallet holder list
+      // covers them, so ask for it when someone is unaccounted for.
+      const listed = new Set(rows.map((r) => r.address));
+      if (!got.partial && s.wallets.some((w) => !listed.has(w.maker))) {
+        const smart = await this.api.holders(s.mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
+        this.keep(snapshotTrades(s.mint, s.symbol, smart, nowSec()));
+        rows = [...rows, ...slim(smart)];
+      }
+    } catch (e) {
       if (/Rate limited/.test(e.message)) { // try again soon, not in two hours
         if (before) this.smartChecked.set(s.mint, before); else this.smartChecked.delete(s.mint);
       }
       throw e;
     }
-    if (marketCapOf(got.info) > cfg.maxMarketCap) return this.store.setExited(s.mint, nowSec());
-    let rows = [...got.holders, ...got.traders];
-    // A small buyer is in neither top-100 list. The coin's smart-wallet holder list
-    // covers them, so ask for it when someone is unaccounted for.
-    const listed = new Set(rows.map((r) => r.address));
-    if (!got.partial && s.wallets.some((w) => !listed.has(w.maker))) {
-      const smart = await this.api.holders(s.mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' });
-      rows = [...rows, ...slim(smart)];
-    }
+    mark.soft = got.safety.verdict !== 'pass' && !got.safety.hard;
+    if (marketCapOf(got.info) > cfg.maxMarketCap) return this.leave(s.mint, nowSec(), 'cap');
     const still = confirmHolding(s, rows, cfg);
     // One of your own wallets plus one other counts even if the minimum is higher.
-    if (still.length < cfg.minWallets && !(s.yours && still.length >= 2)) return this.store.setExited(s.mint, nowSec());
+    if (still.length < cfg.minWallets && !(s.yours && still.length >= 2)) return this.leave(s.mint, nowSec());
     const bought = still.reduce((a, w) => a + w.usd, 0);
     const confirmed = still.filter((w) => w.confirmed).length;
     const adds = still.filter((w) => w.buys > 1).length;
@@ -319,7 +317,7 @@ export class Scanner {
         seen.inWindow += 1;
         if (!h.end_holding_at && !(num(h.sell_amount_percentage) > 1 - cfg.minHoldFraction)) seen.stillHolding += 1;
       }
-      this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec(), nowSec() - cfg.windowMin * 60));
+      this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec()));
     });
     console.log(`[backfill] ${due.length} of ${rows.length} coins read ${JSON.stringify(seen)}`);
     return { listed: rows.length, checked: due.length, ...seen };
@@ -346,6 +344,11 @@ export class Scanner {
     const now = nowSec();
     const candles = await this.api.candles(mint, cfg.resolution, now - cfg.lookbackHours * 3600, now);
     this.study?.add(mint, candles, cfg);
+    if (candles.length && !this.sampledCandle) {
+      this.sampledCandle = true; // one line, to confirm which field is the USD volume
+      const k = candles[candles.length - 1];
+      console.log(`[retrace] candle sample ${JSON.stringify({ close: k.close, volume: k.volume, amount: k.amount, keys: Object.keys(k).join(',') })}`);
+    }
     return analyzeRetrace(candles, cfg, now);
   }
 
@@ -372,9 +375,11 @@ export class Scanner {
       || nowSec() - (this.quietChecked.get(r.address) ?? 0) >= cfg.quietRecheckMin * 60;
     const all = await this.retraceRows();
     let inZone = 0, skipped = 0;
-    // A coin still within a fifth of its all-time high cannot be anywhere near the zone,
-    // so its candles are not asked for.
-    const tooHigh = (r) => num(r.market_cap) > 0.8 * num(r.history_highest_market_cap);
+    // A coin too close to its all-time high cannot be anywhere near the zone, so its
+    // candles are not asked for.
+    // The least a coin must have fallen from its high to reach the zone, from your settings.
+    const reach = 1 - Math.max(0, cfg.zoneLow - 0.12) * (1 - 1 / Math.max(1.01, cfg.minPumpMultiple));
+    const tooHigh = (r) => num(r.history_highest_market_cap) > 0 && num(r.market_cap) > reach * num(r.history_highest_market_cap);
     const rows = all.filter((r) => {
       if (!isMint(r.address) || !retraceCandidate(r, cfg) || !due(r)) return false;
       const why = obviousReject(r, cfg.safety);
@@ -395,12 +400,11 @@ export class Scanner {
       const lowerHigh = ath > 0 && chartHigh > 0 && ath > chartHigh * 2;
       const smart = num(row.smart_degen_count) || 0;
       const got = await this.inspect(row.address, row, { page: 'retrace' });
-      const depth = r.reclaim ? r.deepest : r.retrace;
       await this.emit('retrace', got, {
         symbol: row.symbol,
         price: r.price,
         extra: { volume24h: num(row.volume), highVolume, levels: { high: r.high, low: r.low, fib: r.levelPrice, floor: r.floor } },
-        facts: { retrace: depth, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume), sinceHigh: r.minutesSinceHigh, floorAge: r.floorAgeMin, smart },
+        facts: { retrace: r.retrace, deepest: r.deepest, zoneAt: r.zoneAt, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume), sinceHigh: r.minutesSinceHigh, floorAge: r.floorAgeMin, smart },
         strength: retraceStrength(r, cfg, { smart, highVolume, lowerHigh }),
         why: [
           r.reclaim
@@ -432,8 +436,8 @@ export class Scanner {
       const ok = await this.emit('fresh', got, {
         symbol: row.symbol,
         facts: { ageMin: s.ageMin, volume1h: s.volume1h, swaps1h: s.swaps1h, holders: s.holders, buyShare: s.buyShare, smart: s.smart },
-        strength: 15 + Math.min(20, 8 * Math.log10(Math.max(1, s.volume1h / cfg.minVolume1h)) + 5) + Math.min(15, s.smart * 5)
-          + Math.min(10, Math.max(0, (s.buyShare - 0.5) * 50)),
+        strength: 15 + Math.min(20, 8 * Math.log10(Math.max(1, (s.volume1h || 0) / Math.max(1000, cfg.minVolume1h))) + 5) + Math.min(15, s.smart * 5)
+          + Math.min(10, Math.max(0, ((s.buyShare ?? 0.5) - 0.5) * 50)),
         why: [
           `${s.ageMin} min old, ${usd(s.marketCap)} market cap`,
           `${usd(s.volume1h)} volume and ${s.swaps1h} trades in the last hour`,
@@ -457,10 +461,13 @@ export class Scanner {
       if (!prices.has(s.mint)) prices.set(s.mint, await this.api.info(s.mint));
       const info = prices.get(s.mint);
       this.store.recordPrice(s, priceOf(info), nowSec());
-      // The same answer carries the pool size: a pool that has drained is the clearest rug sign there is.
-      const was = s.facts?.liquidity, is = first(num(info?.liquidity), num(info?.pool?.liquidity));
-      if (was > 0 && is !== undefined && is < was * 0.6 && !s.turnedBad) {
-        s.turnedBad = [`Liquidity fell ${pct(1 - is / was)} since the alert (${usd(was)} to ${usd(is)})`];
+      // The same answer carries the pool size. A pool shrinks as the price falls (by about
+      // the square root of the price move), so only a fall well beyond that is flagged:
+      // someone took liquidity out. Measured from the alert, and never cleared by a re-check.
+      const was = s.liq0, is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
+      const expected = was > 0 && price > 0 && s.entry > 0 ? was * Math.sqrt(Math.min(1, price / s.entry)) : was;
+      if (was > 0 && is !== undefined && is < expected * 0.6) {
+        s.drained = `Liquidity fell ${pct(1 - is / was)} since the alert (${usd(was)} to ${usd(is)})`;
       }
     });
     this.store.save();

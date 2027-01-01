@@ -1,7 +1,7 @@
 // Replays candles the scanner already fetched, to learn which chart and volume
 // patterns came before winners. Every hour of every charted coin becomes one sample:
 // what the chart looked like then, and what the price did over the next six hours.
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, appendFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { analyzeRetrace } from './lanes.js';
 import { num, toSec, nowSec } from './util.js';
@@ -10,7 +10,6 @@ const HOUR = 3600;
 const AHEAD = 6 * HOUR;
 const KEEP = 15000;
 const r3 = (x) => (Number.isFinite(x) ? Math.round(x * 1000) / 1000 : undefined);
-const sum = (rows) => rows.reduce((a, k) => a + k.amount, 0);
 
 export function replay(candles, cfg) {
   const c = candles
@@ -18,18 +17,18 @@ export function replay(candles, cfg) {
     .filter((k) => k.time && k.high > 0 && k.low > 0 && k.close > 0)
     .sort((a, b) => a.time - b.time);
   const out = [];
-  if (!c.length) return out;
+  if (c.length < 13) return out;
   const end = c[c.length - 1].time;
-  for (let i = 12; i < c.length; i++) {
-    const t = c[i].time;
-    if (t % HOUR !== 0 || end < t + AHEAD) continue;
-    const r = analyzeRetrace(c.slice(0, i + 1), cfg);
-    if (!r || r.multiple < 1.5 || r.minutesSinceHigh < 30 || r.retrace < 0.3 || r.retrace > 1.1) continue;
-    const last = c.slice(i - 3, i + 1), prev = c.slice(i - 7, i - 3);
-    const iHigh = c.findIndex((k) => k.high === r.high);
-    const floor = Math.min(...c.slice(iHigh, i + 1).map((k) => k.low));
-    const entry = c[i].close;
-    const after = c.slice(i + 1).filter((k) => k.time <= t + AHEAD);
+  // One sample on every hour, judged exactly as the live rule would have judged it then:
+  // from the candles that had closed, with ages and volume measured by the clock.
+  for (let t = Math.ceil(c[12].time / HOUR) * HOUR; t + AHEAD <= end; t += HOUR) {
+    const past = c.filter((k) => k.time < t);
+    if (past.length < 12) continue;
+    const r = analyzeRetrace(past, cfg, t);
+    if (!r || !r.trading || r.multiple < 1.5 || r.minutesSinceHigh < 30 || r.retrace < 0.3 || r.retrace > 1.1) continue;
+    const entry = r.price;
+    const hourAgo = past.filter((k) => k.time < t - HOUR).pop()?.close;
+    const after = c.filter((k) => k.time >= t && k.time <= t + AHEAD);
     const at = (sec) => after.filter((k) => k.time <= t + sec).pop()?.close ?? entry;
     let good = 0; // +50% before -30%
     for (const k of after) {
@@ -38,13 +37,13 @@ export function replay(candles, cfg) {
     }
     out.push({
       t,
-      retrace: r3(r.retrace), multiple: r3(r.multiple), volumeVsPeak: r3(r.volumeVsPeak), sinceHigh: r.minutesSinceHigh,
+      retrace: r3(r.retrace), deepest: r3(r.deepest), multiple: r3(r.multiple), volumeVsPeak: r3(r.volumeVsPeak), sinceHigh: r.minutesSinceHigh,
       ok: r.ok ? 1 : 0, floorAge: r.floorAgeMin, sustained: r.sustained ? 1 : 0, reclaim: r.reclaim ? 1 : 0,
-      volTrend: r3(sum(prev) ? sum(last) / sum(prev) : undefined),
-      hourUsd: Math.round(sum(last)),
-      higherLow: Math.min(...last.map((k) => k.low)) > Math.min(...prev.map((k) => k.low)) ? 1 : 0,
-      bounce: r3(entry / floor - 1),
-      up1h: r3(entry / c[i - 4].close - 1),
+      volTrend: r3(r.volTrend),
+      hourUsd: Math.round(r.lastHour),
+      higherLow: r.higherLow ? 1 : 0,
+      bounce: r3(entry / r.floor - 1),
+      up1h: hourAgo ? r3(entry / hourAgo - 1) : undefined,
       f1: r3(at(HOUR) / entry - 1), f6: r3(at(AHEAD) / entry - 1),
       up: r3(Math.max(entry, ...after.map((k) => k.high)) / entry - 1),
       down: r3(Math.min(entry, ...after.map((k) => k.low)) / entry - 1),
@@ -66,6 +65,7 @@ const BUCKETS = {
   higherLow: [0, 1, 2],
   floorAge: [0, 30, 60, 120, 240, Infinity],
   sustained: [0, 1, 2],
+  reclaim: [0, 1, 2],
   ok: [0, 1, 2],
 };
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? r3(s[Math.floor(s.length / 2)]) : null; };
@@ -95,8 +95,13 @@ export class Study {
     this.firstSeen = new Map();
     let raw = '';
     try { raw = readFileSync(file, 'utf8'); } catch { /* no history yet */ }
-    for (const line of raw.split('\n').slice(-KEEP)) {
+    const lines = raw.split('\n');
+    for (const line of lines.slice(-KEEP)) {
       try { const s = JSON.parse(line); this.samples.set(`${s.mint}:${s.t}`, s); } catch { /* cut-off line */ }
+    }
+    // The file only ever grows, so trim it back whenever it has got well past what is kept.
+    if (lines.length > KEEP * 1.3) {
+      try { writeFileSync(file, [...this.samples.values()].map((s) => `${JSON.stringify(s)}\n`).join('')); } catch { /* keep the old file */ }
     }
   }
 

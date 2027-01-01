@@ -67,7 +67,7 @@ export function fakeData(path, q) {
     return { code: 0, data: { rank } };
   }
   if (path === '/v1/market/token_kline') {
-    const start = now() - 40 * 900;
+    const start = Math.floor(now() / 900) * 900 - 16 * 900; // the last candle closed within the past 15 minutes
     // Runs 1 -> 5, fades to a low of 1.84 on shrinking volume, and holds there at 1.86 (0.785 retrace).
     const closes = [1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 2.1, 1.95, 1.84, 1.85, 1.87, 1.86];
     return { list: closes.map((c, i) => ({

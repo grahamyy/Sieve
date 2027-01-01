@@ -27,9 +27,11 @@ export class Store {
     const old = this.data.signals.find((s) => s.lane === sig.lane && s.mint === sig.mint && now - s.at < repeatAfter);
     if (old) {
       // Listed quietly for older buys, and a wallet has just bought: that is its first alert.
-      const first = old.quiet && sig.quiet === false;
-      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {} });
-      if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false });
+      // Or its wallets sold, you were told, and now smart money is back in: that is news again.
+      const back = Boolean(old.exited) && old.exitReason === 'sold' && sig.quiet === false;
+      const first = (old.quiet && sig.quiet === false) || back;
+      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {}, liq0: sig.facts?.liquidity });
+      if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false, exitReason: undefined });
       delete old.turnedBad; // it has just passed again
       if (sig.volume24h !== undefined) {
         old.volume24h = sig.volume24h;
@@ -39,19 +41,19 @@ export class Store {
       this.save();
       return first;
     }
-    this.data.signals.unshift({ ...sig, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
+    this.data.signals.unshift({ ...sig, liq0: sig.facts?.liquidity, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
     this.data.signals.length = Math.min(this.data.signals.length, 2000);
     this.save();
     return true;
   }
 
-  // Its smart wallets sold.
-  setExited(mint, at) {
-    let changed = false;
-    for (const s of this.data.signals) {
-      if (s.lane === 'smart' && s.mint === mint && !s.exited) { s.exited = true; s.exitedAt = at; changed = true; }
-    }
-    if (changed) this.save();
+  // Takes a coin off the Smart list: its wallets sold, or it grew past your market cap
+  // limit. Returns the cards this changed.
+  setExited(mint, at, reason = 'sold') {
+    const changed = this.data.signals.filter((s) => s.lane === 'smart' && s.mint === mint && !s.exited);
+    for (const s of changed) Object.assign(s, { exited: true, exitedAt: at, exitReason: reason });
+    if (changed.length) this.save();
+    return changed;
   }
 
   // A coin that later fails the safety gate gets flagged on its old alerts.

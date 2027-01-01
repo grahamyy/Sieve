@@ -17,6 +17,8 @@
   main{max-width:640px;margin:0 auto;padding:calc(14px + env(safe-area-inset-top)) 14px calc(60px + env(safe-area-inset-bottom))}
   h1{margin:0;font-size:22px;letter-spacing:-.02em}
   #status{color:var(--mute);font-size:12px;margin:2px 0 12px}
+  @media (max-width:350px){nav button{font-size:11px;letter-spacing:-.02em}}
+  #testAlert{min-height:44px}
   #status.bad{color:var(--bg);background:var(--bad);font-size:14px;font-weight:600;padding:8px 10px;border-radius:9px}
   .head{position:sticky;top:env(safe-area-inset-top);background:var(--bg);padding:8px 0;z-index:1}
   nav{display:flex;gap:6px}
@@ -27,7 +29,7 @@
   .field span:first-child{flex:1}
   .field input{width:112px;margin:0;padding:7px 9px;text-align:right;background:var(--bg)}
   .field input.edited{border-color:var(--warn)}
-  .unit{width:26px;color:var(--mute);font-size:12px}
+  .unit{min-width:26px;color:var(--mute);font-size:12px}
   .stack{display:flex;flex-direction:column;gap:8px;margin-top:10px}
   .stack button{min-height:44px}
   .chart{margin-top:10px}
@@ -65,7 +67,7 @@
   .divider{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.05em;margin:18px 2px 0}
   .hint{display:block;color:var(--mute);font-size:12px}
   .rej{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
-  .rej a{display:inline-block;min-width:44px;padding:12px 0;color:var(--text);font-weight:600;text-decoration:underline}
+  .rej a{display:inline-block;min-width:44px;padding:13px 0;color:var(--text);font-weight:600;text-decoration:underline}
   .wide{width:100%;min-height:44px;margin-top:14px}
   .x{background:none;border:none;color:var(--mute);font-size:20px;min-width:44px;min-height:44px;margin:-10px -8px -10px 0}
   .card.hot{border:2px solid var(--warn);background:#201d15}
@@ -105,7 +107,7 @@
       <button class="primary" id="testAlert">Send test alert</button>
     </div>
     <div id="board"></div>
-    <div class="card"><div class="sym">Recent alerts and how they did</div><div id="past" class="meta"></div></div>
+    <div class="card"><div class="sym">Best alerts of the last day</div><div id="past" class="meta"></div></div>
     <div class="card">
       <div class="sym">Your smart wallets</div>
       <p class="meta" id="learnHelp">Paste winning coins, one per line. Wallets that profited on two or more get watched.</p>
@@ -120,7 +122,7 @@
 const TABS = { best: 'Best', smart: 'Smart', retrace: '.786', fresh: 'New', check: 'Check', score: 'Results' };
 const NAMES = { smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins' };
 const ABOUT = {
-  best: 'The strongest coins across all three scans right now, best score first.',
+  best: 'The strongest coins across all three scans right now. Best score first; a coin found by two scans moves up.',
   smart: 'Coins that smart wallets bought and still hold.',
   retrace: 'High-volume coins that pulled back to the .786 level and have stopped falling.',
   fresh: 'New coins under your market cap limit with real trading behind them.',
@@ -154,7 +156,7 @@ function links(mint, first) {
 // Links the coin's creator supplied. The server only passes on x.com, t.me and https addresses.
 function socialLinks(so) {
   const ok = (u, start) => typeof u === 'string' && u.startsWith(start);
-  const list = [ok(so?.x, 'https://x.com/') && anchor('X', so.x), ok(so?.tg, 'https://t.me/') && anchor('Telegram', so.tg), ok(so?.web, 'https://') && anchor('Website', so.web)].filter(Boolean);
+  const list = [ok(so?.x, 'https://x.com/') && anchor('X', so.x), ok(so?.tg, 'https://t.me/') && anchor('Telegram', so.tg), ok(so?.web, 'https://') && anchor(so.host ? String(so.host).slice(0, 22) : 'Website', so.web)].filter(Boolean);
   return list.length ? el('div', 'acts', ...list) : null;
 }
 
@@ -162,16 +164,27 @@ function socialLinks(so) {
 function read0(k, fallback) { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } }
 let starred = read0('sieveStar', []);
 if (!Array.isArray(starred)) starred = [];
+const saveStars = () => { try { localStorage.setItem('sieveStar', JSON.stringify(starred)); } catch {} };
+// Every star on the page is repainted from the saved list, so two cards for one coin never disagree.
+function paintStars() {
+  for (const b of document.querySelectorAll('.star')) {
+    const on = starred.includes(b.dataset.mint);
+    b.textContent = on ? '★' : '☆';
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-label', on ? 'Remove from your saved coins' : 'Save this coin');
+  }
+}
 function star(mint) {
-  const b = el('button', 'star', '☆');
-  const paint = () => { const on = starred.includes(mint); b.textContent = on ? '★' : '☆'; b.className = on ? 'star on' : 'star'; b.setAttribute('aria-label', on ? 'Remove from your saved coins' : 'Save this coin'); };
+  const b = el('button', 'star', starred.includes(mint) ? '★' : '☆');
+  b.dataset.mint = mint;
+  if (starred.includes(mint)) b.classList.add('on');
   b.onclick = () => {
-    starred = starred.includes(mint) ? starred.filter((m) => m !== mint) : [mint, ...starred].slice(0, 30);
-    try { localStorage.setItem('sieveStar', JSON.stringify(starred)); } catch {}
-    paint();
-    if (!starred.includes(mint)) dropChecked(mint);
+    const on = starred.includes(mint);
+    starred = on ? starred.filter((m) => m !== mint) : [mint, ...starred].slice(0, 30);
+    saveStars();
+    if (on) dropChecked(mint); else if (checkOpened) addChecks([mint]);
+    paintStars();
   };
-  paint();
   return b;
 }
 
@@ -195,7 +208,7 @@ function chips(s) {
 
 const visitedAt = read0('sieveSeen', 0);
 const brokeLow = (s) => s.lane === 'retrace' && s.levels?.floor > 0 && s.lastPrice < s.levels.floor * 0.97;
-const sunk = (s) => Boolean(s.turnedBad || s.exited || brokeLow(s));
+const sunk = (s) => Boolean(s.turnedBad || s.drained || s.exited || brokeLow(s));
 
 // Cards are built once and then updated, so an open chart stays open through refreshes.
 const cards = new Map();
@@ -214,7 +227,7 @@ function card(s, also = []) {
   const tags = [
     ...also.map((lane) => el('span', 'tag', NAMES[lane])),
     visitedAt && s.at > visitedAt ? el('span', 'tag new', 'NEW') : null,
-    s.exited ? el('span', 'tag sold', 'SMART WALLETS SOLD') : null,
+    s.exited ? el('span', 'tag sold', s.exitReason === 'cap' ? 'ABOVE YOUR MARKET CAP LIMIT' : 'SMART WALLETS SOLD') : null,
     brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
     s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
   ].filter(Boolean);
@@ -224,6 +237,7 @@ function card(s, also = []) {
     s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
     el('div', 'meta', `${usd(s.marketCap)} · ${s.lastBuy ? `newest buy ${ago(s.lastBuy)}` : `alerted ${ago(s.at)}`} · since ${s.quiet ? 'listed' : 'alert'} `,
       el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', change == null ? '–' : signed(change)), peak ? ` (peak ${signed(peak)})` : ''),
+    s.drained ? el('div', 'bad', s.drained) : null,
     s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
     el('ul', '', ...s.why.map((w) => el('li', '', w))),
     chips(s),
@@ -379,6 +393,11 @@ function makeChart(mint, lane) {
 
 // The bar under the tabs belongs to whichever page is open.
 const LANE = { smart: 'smart', retrace: 'retrace', fresh: 'fresh', score: 'outcomes' };
+const SCANS = { smart: 'Smart buys', fresh: 'New coins', retrace: '.786', outcomes: 'Price updates', wallets: 'Your wallets', backfill: 'Smart buy history' };
+// A scan's error in plain words.
+const plainError = (name, text) => (/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|timed? ?out|aborted/i.test(text)
+  ? 'Can’t reach GMGN right now. Lists may be out of date.'
+  : `${SCANS[name] || name}: ${text}`);
 const showRejects = {};
 const busy = new Set(), note = {}, checked = new Map(), checkCharts = new Map();
 let filtering = false; // is the filter panel open?
@@ -483,7 +502,7 @@ function renderBar() {
     tab === 'check' ? (checked.size ? `${checked.size} checked` : 'No coins checked yet')
     : tab === 'smart' && st?.waiting ? `${st.waiting} coins still to check`
     : st?.running ? 'Scanning now…'
-    : st?.error ? st.error
+    : st?.error ? plainError(LANE[tab], st.error)
     : tab === 'best' ? (lastOk ? `Updated ${ago(lastOk)}` : 'Loading…')
     : st?.okAt ? `${tab === 'score' ? 'Prices checked' : 'Scanned'} ${ago(st.okAt)}`
     : 'First scan running, about a minute');
@@ -492,7 +511,7 @@ function renderBar() {
 // Built once: rebuilding the tabs on every refresh could swallow a tap.
 const tabButtons = Object.entries(TABS).map(([key, label]) => {
   const b = el('button', '', label);
-  b.onclick = () => { if (keepEdits()) return; tab = key; if (filtering) closeFilters(); else render(); if (key === 'check') openCheck(); };
+  b.onclick = () => { if (keepEdits()) return; tab = key; if (filtering) closeFilters(); else render(); if (key === 'check') openCheck(); scrollTo(0, 0); };
   return [key, b];
 });
 $('nav').replaceChildren(...tabButtons.map(([, b]) => b));
@@ -555,13 +574,15 @@ function render() {
   const turned = tab === 'best' ? 0 : state.rejects?.[tab]?.length || 0;
   if (!$('list').hidden) {
     const st = state.status?.[LANE[tab]];
-    emptyNote.textContent = tab === 'best' ? 'No coin is a live setup right now. Older ones are on the other tabs.'
+    const started = ['smart', 'retrace', 'fresh'].every((k) => state.status?.[k]?.okAt);
+    emptyNote.textContent = tab === 'best' ? (started ? 'No coin is a live setup right now. Older ones are on the other tabs.' : 'First scans running. This takes a minute or two.')
       : !st?.okAt ? 'First scan running. This takes about a minute.'
       : turned ? `Nothing passes your filters right now. ${turned} coin${turned === 1 ? ' was' : 's were'} turned away: see why below.`
       : 'Nothing has passed every filter yet. An empty list is normal.';
     sync($('list'), nodes.length ? nodes : [emptyNote]);
   }
   renderRejects($('list').hidden ? 0 : turned);
+  paintStars();
   if (tab === 'score') {
     const on = [state.alerts.ntfy && 'ntfy', state.alerts.telegram && 'Telegram'].filter(Boolean);
     $('alertState').textContent = on.length ? `On through ${on.join(' and ')}` : 'Off. Add NTFY_TOPIC on your host to turn them on.';
@@ -608,7 +629,7 @@ async function refresh() {
   } catch { offline = true; }
   const st = state?.status || {};
   // Throttling clears itself, so it only shows on the page it affects.
-  const errors = Object.entries(st).filter(([, v]) => v.error && !v.error.startsWith('Rate limited')).map(([k, v]) => `${k}: ${v.error}`);
+  const errors = Object.entries(st).filter(([, v]) => v.error && !v.error.startsWith('Rate limited')).map(([k, v]) => plainError(k, v.error));
   $('status').className = offline || errors.length ? 'bad' : '';
   $('status').textContent = offline ? `Can't reach the scanner. ${lastOk ? `This list is from ${ago(lastOk)}.` : 'Check your connection.'}`
     : errors.length ? errors[0]
@@ -623,12 +644,24 @@ function dropChecked(address) {
   checkCharts.delete(address);
   render();
 }
-// Starred coins are checked the first time the Check tab is opened.
-let checkOpened = false;
-async function openCheck() {
-  if (checkOpened) return;
+// Starred coins appear on the Check tab each time it is opened: a row for every one
+// straight away, then each is checked in turn.
+let checkOpened = false, checking = Promise.resolve();
+function placeholder(address) {
+  if (checked.has(address)) return false;
+  const box = el('div', 'card', el('div', 'meta', `${address.slice(0, 6)}…${address.slice(-4)} · waiting to be checked`));
+  checked.set(address, box);
+  $('results').prepend(box);
+  return true;
+}
+function addChecks(list) {
+  const fresh = list.filter(isAddress).filter(placeholder);
+  render();
+  for (const a of fresh) checking = checking.then(() => (checked.has(a) ? checkCoin(a) : null));
+}
+function openCheck() {
   checkOpened = true;
-  for (const a of starred.filter(isAddress).slice(0, 8)) await checkCoin(a);
+  addChecks([...starred].reverse());
 }
 
 async function checkCoin(address) {
@@ -642,7 +675,7 @@ async function checkCoin(address) {
   } // a re-check keeps the old result (and its open chart) on screen until the new one arrives
   const close = el('button', 'x', '×');
   close.setAttribute('aria-label', 'Remove this coin');
-  close.onclick = () => dropChecked(address);
+  close.onclick = () => { starred = starred.filter((m) => m !== address); saveStars(); dropChecked(address); paintStars(); };
   try {
     const r = await call('/api/check', { address });
     if (!checked.has(address)) return; // removed while it was loading
@@ -689,7 +722,7 @@ $('paste').onclick = async () => {
   catch { $('addrNote').textContent = 'Could not read the clipboard. Press and hold in the box, then tap Paste.'; }
 };
 
-$('openFilters').onclick = () => (filtering ? closeFilters() : openFilters());
+$('openFilters').onclick = () => { if (!filtering) openFilters(); else if (!keepEdits()) closeFilters(); };
 $('refresh').onclick = async () => {
   const page = tab; // you may switch tabs while it runs
   busy.add(page);
@@ -700,6 +733,10 @@ $('refresh').onclick = async () => {
       const list = [...checked.keys()];
       if (!list.length) note[page] = 'Check a coin first';
       for (const a of list) await checkCoin(a);
+    } else if (page === 'best') {
+      const all = await Promise.all(['smart', 'fresh', 'retrace'].map((lane) => call('/api/refresh', { lane })));
+      if (all.every((r) => r.skipped)) note[page] = 'Already up to date';
+      await refresh();
     } else {
       const r = await call('/api/refresh', { lane: LANE[page] });
       if (r.skipped) note[page] = 'Already up to date';

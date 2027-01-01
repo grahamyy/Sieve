@@ -3,27 +3,52 @@ import { num, first, toSec, usd, IGNORED_MINTS } from './util.js';
 
 // ---- 1. Smart wallets bought and are still holding ----
 
-// A smart wallet's position as a coin's holder list reports it, written as trades.
-// `snap` marks when it was read. A position opened before `windowStart` is marked `old`:
-// its first buy is outside the window, so the live trades for it are kept as they are
-// and only a sale is taken from the snapshot.
-export function snapshotTrades(mint, symbol, holders, now, windowStart = 0) {
+// A smart wallet's position as a coin's holder list reports it: one "hold" record per
+// wallet, read at `snap`. It carries totals (everything the wallet ever bought, and the
+// share of that it has sold). It never replaces the live trades, which carry the timing.
+export function snapshotTrades(mint, symbol, holders, now) {
   const out = [];
   for (const h of holders) {
     const bought = num(h.buy_amount_cur);
     const since = toSec(num(h.start_holding_at));
     if (!h.address || !(bought > 0) || !(since > 0) || [1, 2].includes(num(h.addr_type))) continue;
-    const sold = h.end_holding_at ? 1 : num(h.sell_amount_percentage) ?? 0;
-    const t = { maker: h.address, base_address: mint, base_token: { symbol }, snap: now };
-    if (since < windowStart) t.old = true;
-    out.push({ ...t, side: 'buy', amount_usd: num(h.buy_volume_cur), token_amount: bought, timestamp: since });
-    if (sold > 0) out.push({ ...t, side: 'sell', token_amount: bought * sold, fraction: sold, timestamp: now, closed: sold >= 0.98 });
+    const ended = toSec(num(h.end_holding_at) || 0);
+    const closed = ended > since;
+    out.push({
+      maker: h.address, base_address: mint, base_token: { symbol }, side: 'hold', snap: now, timestamp: now,
+      since, token_amount: bought, amount_usd: num(h.buy_volume_cur),
+      fraction: closed ? 1 : Math.min(1, num(h.sell_amount_percentage) ?? 0), closed, endedAt: closed ? ended : undefined,
+    });
   }
   return out;
 }
 
 export function tradeKey(t) {
+  if (t.side === 'hold') return `hold:${t.maker}:${t.base_address}`;
   return `${t.transaction_hash || t.tx_hash}:${t.maker}:${t.base_address}:${t.side}:${t.token_amount ?? ''}`;
+}
+
+// One wallet's position in one coin from its live trades (oldest first). Selling out
+// and buying back in starts a new position.
+function position(maker, trades) {
+  let w = null;
+  for (const t of trades) {
+    const at = toSec(num(t.timestamp));
+    if (t.side === 'buy') {
+      if (!w || w.closed) w = { maker, firstBuy: at, lastBuy: at, buys: 0, usd: 0, bought: 0, sold: 0, soldUnknown: false, closed: false };
+      w.usd += num(t.amount_usd) || 0;
+      w.bought += num(t.token_amount) || 0;
+      w.buys += 1;
+      w.lastBuy = Math.max(w.lastBuy, at);
+    } else if (t.side === 'sell' && w && !w.closed) {
+      if (num(t.token_amount) === undefined) w.soldUnknown = true;
+      else {
+        w.sold += num(t.token_amount);
+        if (w.bought > 0 && w.sold >= w.bought * 0.98) { w.closed = true; w.closedAt = at; }
+      }
+    }
+  }
+  return w;
 }
 
 // `funnel`, if given, counts where wallet positions drop out.
@@ -40,40 +65,53 @@ export function smartSignals(trades, cfg, now, mine = new Set(), funnel = {}) {
   const out = [];
   for (const [mint, list] of byMint) {
     list.sort((a, b) => toSec(num(a.timestamp)) - toSec(num(b.timestamp)));
-    const wallets = new Map();
+    const byMaker = new Map();
     for (const t of list) {
-      let w = wallets.get(t.maker);
-      const at = toSec(num(t.timestamp));
-      if (t.side === 'buy') {
-        // Sold out and bought back in: that is a new position, not a wallet that sold.
-        if (!w || w.closed) wallets.set(t.maker, (w = { maker: t.maker, firstBuy: at, lastBuy: at, buys: 0, usd: 0, bought: 0, sold: 0, soldUnknown: false }));
-        w.usd += num(t.amount_usd) || 0;
-        w.bought += num(t.token_amount) || 0;
-        w.buys += 1;
-        w.lastBuy = Math.max(w.lastBuy, at);
-      } else if (w && !w.closed) {
-        if (t.closed) w.closed = true;
-        // An older position: the amount sold is out of everything it ever bought, so
-        // judge it as a share rather than against the buys inside the window.
-        else if (t.old) w.oldSold = num(t.fraction) ?? 1;
-        else if (num(t.token_amount) === undefined) w.soldUnknown = true;
-        else {
-          w.sold += num(t.token_amount);
-          if (w.bought > 0 && w.sold >= w.bought * 0.98) w.closed = true;
-        }
-      } else if (!w && t.snap && (t.closed || !t.old)) {
-        // Known only from the holder list, which says this wallet has sold.
-        wallets.set(t.maker, { maker: t.maker, firstBuy: at, lastBuy: at, buys: 0, usd: 0, bought: 0, sold: 0, closed: true });
-      }
+      if (!byMaker.has(t.maker)) byMaker.set(t.maker, { live: [], hold: null });
+      const m = byMaker.get(t.maker);
+      if (t.side === 'hold') m.hold = t; else m.live.push(t);
     }
     let exits = 0;
-    const holding = [...wallets.values()].filter((w) => {
+    const holding = [];
+    const out1 = (w, why) => { if (why === 'sold') exits += 1; funnel[why] += 1; };
+    for (const [maker, { live, hold }] of byMaker) {
+      let w, left = false;
+      if (!hold) {
+        w = position(maker, live);
+        if (!w) continue; // sells only: never a buyer inside the window
+        left = w.closed || w.soldUnknown || (w.sold > 0 && 1 - w.sold / w.bought < cfg.minHoldFraction);
+      } else if (hold.closed) {
+        // The holder list says it sold out. Anything it bought after that read is a new position.
+        w = position(maker, live.filter((t) => toSec(num(t.timestamp)) > hold.snap));
+        if (!w) { if (hold.endedAt >= since) { funnel.buys += 1; out1(null, 'sold'); } continue; }
+        left = w.closed || w.soldUnknown || (w.sold > 0 && 1 - w.sold / w.bought < cfg.minHoldFraction);
+      } else {
+        // Totals from the holder list, timing from the live trades, plus what happened since it was read.
+        const old = hold.since < since; // began before the window: only its buys inside the window count
+        const buys = live.filter((t) => t.side === 'buy');
+        const after = live.filter((t) => toSec(num(t.timestamp)) > hold.snap);
+        const tokens = (rows, side) => rows.filter((t) => t.side === side).reduce((a, t) => a + (num(t.token_amount) || 0), 0);
+        const usdOf = (rows) => rows.filter((t) => t.side === 'buy').reduce((a, t) => a + (num(t.amount_usd) || 0), 0);
+        if (old && !buys.length) continue; // an old holder that did nothing in the window is not a "just bought"
+        const times = buys.map((t) => toSec(num(t.timestamp)));
+        const lifetime = num(hold.token_amount) + tokens(after, 'buy');
+        const soldShare = lifetime > 0 ? (hold.fraction * num(hold.token_amount) + tokens(after, 'sell')) / lifetime : 1;
+        w = {
+          maker,
+          firstBuy: old ? Math.min(...times) : Math.min(hold.since, ...times),
+          lastBuy: old ? Math.max(...times) : Math.max(hold.since, ...times),
+          buys: Math.max(1, buys.length),
+          usd: old ? usdOf(live) : Math.max(num(hold.amount_usd) ?? 0, usdOf(live.filter((t) => toSec(num(t.timestamp)) <= hold.snap))) + usdOf(after),
+          bought: lifetime, sold: soldShare * lifetime,
+        };
+        left = soldShare > 1 - cfg.minHoldFraction || after.some((t) => t.side === 'sell' && num(t.token_amount) === undefined);
+      }
       funnel.buys += 1;
-      if (w.closed || w.soldUnknown || w.oldSold > 1 - cfg.minHoldFraction || (w.sold > 0 && (!w.bought || 1 - w.sold / w.bought < cfg.minHoldFraction))) { funnel.sold += 1; exits += 1; return false; }
-      if (w.usd < cfg.minBuyUsd) { funnel.tooSmall += 1; return false; }
-      if (now - w.firstBuy < cfg.minHeldMin * 60) { funnel.justBought += 1; return false; }
-      return true;
-    });
+      if (w.usd < cfg.minBuyUsd) { funnel.tooSmall += 1; continue; } // too small to matter, staying or leaving
+      if (left) { out1(w, 'sold'); continue; }
+      if (now - w.firstBuy < cfg.minHeldMin * 60) { funnel.justBought += 1; continue; }
+      holding.push(w);
+    }
     // One of your own wallets plus one other counts even if minWallets is higher.
     const yours = holding.filter((w) => mine.has(w.maker)).length;
     if (holding.length >= cfg.minWallets || (yours && holding.length >= 2)) {
@@ -95,15 +133,19 @@ export function smartSignals(trades, cfg, now, mine = new Set(), funnel = {}) {
 // do not show is kept (the feed is all there is to go on) but not counted as confirmed.
 export function confirmHolding(signal, rows, cfg) {
   const byAddr = new Map();
-  for (const r of rows) byAddr.set(r.address, { ...byAddr.get(r.address), ...r });
+  for (const r of rows) {
+    const known = Object.fromEntries(Object.entries(r).filter(([, v]) => v !== undefined && v !== null));
+    byAddr.set(r.address, { ...byAddr.get(r.address), ...known });
+  }
   const still = [];
   for (const w of signal.wallets) {
     const row = byAddr.get(w.maker);
     if (!row) { still.push({ ...w, confirmed: false }); continue; }
     // A wallet that sold out and bought back in shows an old sale: the feed knows better.
-    const reentered = w.lastBuy > toSec(num(row.end_holding_at) || 0) && row.end_holding_at;
+    const ended = toSec(num(row.end_holding_at) || 0);
+    const reentered = ended > 0 && w.firstBuy > ended;
     const sold = num(row.sell_amount_percentage);
-    if (row.end_holding_at && !reentered) continue;
+    if (ended > 0 && !reentered) continue;
     if (!reentered && sold !== undefined && 1 - sold < cfg.minHoldFraction) continue;
     still.push({ ...w, confirmed: true });
   }
@@ -141,6 +183,7 @@ export function analyzeRetrace(candles, cfg, now) {
 
   const last = c[c.length - 1];
   const price = last.close;
+  const ref = now ?? last.t; // "now" for every age below
   const at = (p) => (high - p) / (high - low);
   const retrace = at(price);
   // The low since the high, and how long it has held: a coin still making new lows has
@@ -149,7 +192,7 @@ export function analyzeRetrace(candles, cfg, now) {
   for (let i = iHigh; i < c.length; i++) if (c[i].low < c[iFloor].low) iFloor = i;
   const floor = c[iFloor].low;
   const deepest = at(floor);
-  const floorAgeMin = Math.round((last.t - c[iFloor].t) / 60);
+  const floorAgeMin = Math.round((ref - c[iFloor].t) / 60);
 
   // Volume by the clock, not by candle count: GMGN leaves out candles with no trades.
   let bar = Infinity;
@@ -157,36 +200,48 @@ export function analyzeRetrace(candles, cfg, now) {
   const closed = now === undefined ? c : c.filter((k) => k.t + bar <= now);
   const hour = (end) => closed.reduce((a, k) => (k.t > end - 3600 && k.t <= end ? a + k.usd : a), 0);
   const ends = closed.map((k) => k.t);
-  const endNow = now === undefined ? last.t : Math.max(ends[ends.length - 1] ?? last.t, now - bar);
+  const endNow = now === undefined ? last.t : now - bar;
   const peakHour = Math.max(0, ...ends.map(hour));
   const lastHour = hour(endNow);
   const volumeVsPeak = peakHour ? lastHour / peakHour : undefined;
-  const volTrend = hour(endNow - 3600) ? lastHour / hour(endNow - 3600) : undefined;
+  const prevHour = hour(endNow - 3600);
+  const volTrend = prevHour ? lastHour / prevHour : lastHour > 0 ? 9 : undefined;
+  // No trade for three candles, or nothing at all in the last hour: the coin has gone
+  // quiet, and a price nobody is trading at is not a setup.
+  const trading = ref - last.t <= 3 * bar && lastHour > 0;
 
   const multiple = high / low;
-  const minutesSinceHigh = Math.round((last.t - c[iHigh].t) / 60);
-  // A real run spends time up there. One wick to the high with no closes near it is not a run.
+  const minutesSinceHigh = Math.round((ref - c[iHigh].t) / 60);
+  // A real run spends time up there. One wick to the high with no closes near it is not
+  // a run. Only closes of this run count, not an earlier one before the swing low.
   const half = high - 0.5 * (high - low);
-  const sustained = c.filter((k) => k.close >= half).length >= 3;
-  const recent = c.filter((k) => k.t > last.t - 3600), before = c.filter((k) => k.t > last.t - 7200 && k.t <= last.t - 3600);
+  let iLow = 0;
+  for (let i = 0; i <= iHigh; i++) if (c[i].low <= c[iLow].low) iLow = i;
+  const sustained = c.slice(iLow).filter((k) => k.close >= half).length >= 3;
+  const recent = c.filter((k) => k.t > ref - 3600), before = c.filter((k) => k.t > ref - 7200 && k.t <= ref - 3600);
   const higherLow = recent.length && before.length ? Math.min(...recent.map((k) => k.low)) > Math.min(...before.map((k) => k.low)) : false;
 
-  const inZone = retrace >= cfg.zoneLow && retrace <= cfg.zoneHigh;
+  // In the zone now, without having fallen far through it first (a coin that dropped
+  // below where its run began and bounced is a broken chart, not a pullback).
+  const inZone = retrace >= cfg.zoneLow && retrace <= cfg.zoneHigh && deepest <= cfg.zoneHigh + 0.06;
   // Dipped into the zone and is now lifting out of it.
-  const reclaim = !inZone && retrace < cfg.zoneLow && retrace >= cfg.zoneLow - 0.12
+  const reclaim = retrace < cfg.zoneLow && retrace >= cfg.zoneLow - 0.12
     && deepest >= cfg.zoneLow && deepest <= cfg.zoneHigh + 0.06;
   const settled = floorAgeMin >= (cfg.minFloorAgeMin ?? 0);
   const ok = (inZone || reclaim)
     && multiple >= cfg.minPumpMultiple
     && sustained
+    && trading
     && minutesSinceHigh >= (cfg.minSinceHighMin ?? 60)
     && minutesSinceHigh <= (cfg.maxSinceHighHours ?? 48) * 60
     && settled
     && volumeVsPeak !== undefined && volumeVsPeak <= cfg.maxVolumeVsPeak;
 
   return {
-    price, high, low, retrace, deepest, floor, floorAgeMin, multiple, volumeVsPeak, volTrend, minutesSinceHigh,
-    sustained, higherLow, reclaim, inZone,
+    price, high, low, retrace, deepest, floor, floorAgeMin, multiple, volumeVsPeak, volTrend, lastHour, minutesSinceHigh,
+    sustained, higherLow, reclaim, inZone, trading,
+    // Where it sits in your zone: the price now, or for a coin lifting out, its dip.
+    zoneAt: reclaim ? Math.min(deepest, cfg.zoneHigh) : retrace,
     levelPrice: high - cfg.level * (high - low),
     ok,
   };

@@ -8,17 +8,20 @@ const tagsOf = (w) => [...(w.tags || []), ...(w.maker_token_tags || [])];
 const funderOf = (w) => w.native_transfer?.from_address || w.native_transfer?.address;
 // Pools, burn wallets, the coin's own account, program accounts (a bonding curve or a
 // lock contract) and exchange wallets are not people holding the coin.
-const isRealWallet = (w, mint) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint
-  && w.is_on_curve !== false && !w.exchange;
+// While a coin has no pool yet, the program account holding supply is its launchpad curve.
+// After that a program account is counted like anyone else: it can be a team vault.
+const isRealWallet = (w, mint, noPool = false) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint
+  && !(noPool && w.is_on_curve === false) && !w.exchange;
 const sum = (rows, f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
 
 // Supply that went to wallets buying in the first seconds. GMGN reports what a wallet
 // bought over its whole life, so a wallet is counted for no more than it could still
 // have from that first buy: what it holds, or what it bought less what it sold.
-export function blockZero({ holders, traders, created, supply, seconds, mint }) {
+export function blockZero({ holders, traders, created, supply, seconds, mint, noPool = false }) {
   if (!created || !supply) return undefined;
   const wallets = new Map();
-  for (const w of [...traders, ...holders]) if (isRealWallet(w, mint)) wallets.set(w.address, { ...wallets.get(w.address), ...w });
+  const known = (w) => Object.fromEntries(Object.entries(w).filter(([, v]) => v !== undefined && v !== null));
+  for (const w of [...traders, ...holders]) if (isRealWallet(w, mint, noPool)) wallets.set(w.address, { ...wallets.get(w.address), ...known(w) });
   const timed = [...wallets.values()].filter((w) => num(w.start_holding_at) > 0);
   if (!timed.length) return undefined;
   const early = timed
@@ -53,13 +56,14 @@ export function fundingCluster(wallets, minSize, creator) {
 }
 
 // Is the coin still on its launchpad, or filled and waiting to move to a pool? Either
-// way it has no pool yet, so pool liquidity says nothing.
-function noPoolYet(info, listing) {
-  const pad = first(info.launchpad, info.launchpad_platform, listing.launchpad, listing.launchpad_platform);
-  if (!pad) return false;
-  const status = num(first(info.launchpad_status, listing.launchpad_status));
-  const progress = num(first(info.launchpad_progress, info.progress, listing.progress));
-  return status === 0 || status === 2 || (status === undefined && progress < 1);
+// way it has no pool yet, so pool liquidity says nothing. Decided from the coin's own
+// details only: a remembered listing row can be out of date, and GMGN also sends status 0
+// for coins that never had a launchpad. Names like "pool_meteora" are pools, not launchpads.
+const launchpadOf = (info) => [info.launchpad, info.launchpad_platform]
+  .find((v) => typeof v === 'string' && v && !v.toLowerCase().startsWith('pool_'));
+function noPoolYet(info) {
+  const status = num(info.launchpad_status);
+  return Boolean(launchpadOf(info)) && (status === 0 || status === 2);
 }
 
 export function assess({ mint, info = {}, security = {}, listing = {}, holders = [], traders = [] }, limits) {
@@ -87,14 +91,15 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   const rawStat = info.stat || {};
   const statNums = Object.values(rawStat).map(num).filter((v) => v !== undefined);
   const stat = statNums.length && statNums.every((v) => v === 0) ? {} : rawStat;
-  const onCurve = noPoolYet(info, listing);
+  const onCurve = noPoolYet(info);
   const supply = first(num(info.circulating_supply), num(info.total_supply), num(listing.total_supply));
   const made = first(num(info.creation_timestamp), num(listing.creation_timestamp), num(listing.created_timestamp));
   const opened = first(num(info.open_timestamp), num(listing.open_timestamp));
   // A coin with no launchpad starts trading when its pool opens, not when it is created.
-  const launchpad = first(info.launchpad, info.launchpad_platform, listing.launchpad, listing.launchpad_platform);
-  const created = !launchpad && opened > 0 && made > 0 ? Math.max(toSec(made), toSec(opened)) : made;
-  const real = holders.filter((w) => isRealWallet(w, mint));
+  const created = !(made > 0) ? (opened > 0 ? opened : undefined)
+    : !launchpadOf(info) && opened > 0 ? Math.max(toSec(made), toSec(opened)) : made;
+  const real = holders.filter((w) => isRealWallet(w, mint, onCurve));
+  const programHeld = onCurve ? 0 : sum(holders.filter((w) => w.is_on_curve === false && isRealWallet(w, mint)), (w) => num(w.amount_percentage));
 
   const mintOk = flag(first(security.renounced_mint, listing.renounced_mint));
   const freezeOk = flag(first(security.renounced_freeze_account, listing.renounced_freeze_account));
@@ -126,7 +131,7 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   atMost(cluster.dev ? `Wallets the dev paid for (${cluster.size})` : `Same-funder cluster (${cluster.size} wallets)`, m.cluster, limits.maxClusterHold);
 
   const zero = traders.length
-    ? blockZero({ holders, traders, created, supply, seconds: limits.blockZeroSeconds, mint })
+    ? blockZero({ holders, traders, created, supply, seconds: limits.blockZeroSeconds, mint, noPool: onCurve })
     : undefined;
   m.blockZero = zero?.total;
   atMost('Block-zero buys', zero?.total, limits.maxBlockZeroTotal);
@@ -160,6 +165,7 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
 
   const burn = first(security.burn_status, listing.burn_status);
   if (!onCurve && burn === 'none') warnings.push('LP not burned');
+  if (!onCurve && (burn === undefined || burn === '')) checks.push({ name: 'LP burned', status: 'not checked' });
   // How many coins the dev has made, and how many of those ever left the launchpad.
   const launched = first(num(info.dev?.creator_created_count), num(stat.creator_created_count), num(listing.creator_created_count));
   const graduated = first(num(info.dev?.creator_open_count), num(listing.creator_created_open_count));
@@ -167,6 +173,7 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   else if (graduated > 20) warnings.push(`Dev has launched ${graduated} coins`);
   const selfHeld = num(holders.find((w) => w.address === mint)?.amount_percentage);
   if (selfHeld > 0.1) warnings.push(`Token contract holds ${pct(selfHeld)}`);
+  if (programHeld > 0.02) warnings.push(`Program accounts (a vault, lock or contract) hold ${pct(programHeld)}: counted as holders`);
   if (real.length && cluster.coverage < 0.5) warnings.push(`Funding source known for only ${pct(cluster.coverage)} of top holders`);
 
   if (onCurve) delete m.liquidity;

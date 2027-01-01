@@ -48,7 +48,7 @@ const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study.jsonl')) })
+  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study2.jsonl')) })
   : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
@@ -99,7 +99,7 @@ function listed() {
   const counts = {};
   const now = nowSec();
   // A coin you were alerted to stays on show for six hours after its wallets sell, marked as sold.
-  const onShow = (s) => (s.lastBuy ?? s.at) >= since && (!s.exited || (!s.quiet && now - (s.exitedAt ?? 0) < 6 * 3600));
+  const onShow = (s) => (s.lastBuy ?? s.at) >= since && (!s.exited || (s.exitReason !== 'cap' && !s.quiet && now - (s.exitedAt ?? 0) < 6 * 3600));
   const seen = new Map(); // one card per screen and coin: the newest, with how often it has alerted
   return store.data.signals
     .filter((s) => shows(s, store.data.rules) && (s.lane === 'smart' ? onShow(s) : now - s.lastSeen < 24 * 3600))
@@ -113,6 +113,7 @@ function listed() {
       return true;
     })
     .map((s) => seen.get(`${s.lane}:${s.mint}`))
+    .sort((a, b) => b.score - a.score) // the page orders by score, so the cut keeps the best
     .filter((s) => (counts[s.lane] = (counts[s.lane] ?? 0) + 1) <= 100);
 }
 
@@ -166,7 +167,7 @@ async function handle(req, res) {
   if (get && pathname === '/api/study') {
     const zone = searchParams.get('zone'), liveOnly = searchParams.get('live');
     const part = searchParams.get('part');
-    const got = scanner.study.summary((s) => (!zone || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
+    const got = scanner.study.summary((s) => (!zone || s.reclaim || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
   if (get && pathname === '/api/chart') {

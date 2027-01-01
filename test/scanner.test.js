@@ -442,8 +442,15 @@ test('block zero counts what an early wallet could still hold, not everything it
 
 test('program accounts are not whales, a filled launchpad coin is not failed on liquidity, near limits print apart', () => {
   const curve = { address: 'Curve', addr_type: 0, is_on_curve: false, amount_percentage: 0.55 };
-  const r = fails({ holders: [...inputs(MINTS.clean).holders, curve] });
+  const onPad = { ...inputs(MINTS.clean).info, launchpad: 'pump', launchpad_status: 0 };
+  const r = fails({ info: onPad, holders: [...inputs(MINTS.clean).holders, curve] });
   assert.ok(!r.fails.some((f) => f.startsWith('Biggest holder')), r.fails.join());
+  // Once the coin has a pool, a program account holding supply is a holder like any other.
+  const vault = fails({ holders: [...inputs(MINTS.clean).holders, curve] });
+  assert.ok(vault.fails.some((f) => f.startsWith('Biggest holder 55%')), vault.fails.join());
+  // A pool name is not a launchpad, and a remembered listing row cannot switch the liquidity check off.
+  const pooled = fails({ info: { ...inputs(MINTS.clean).info, launchpad: null, launchpad_platform: 'pool_meteora', launchpad_status: 0, liquidity: '300' }, listing: { launchpad: 'pump', launchpad_status: 0 } });
+  assert.ok(pooled.fails.some((f) => f.startsWith('Liquidity $300')), pooled.fails.join());
   const filled = fails({ info: { ...inputs(MINTS.clean).info, launchpad: 'pump', launchpad_status: 2, liquidity: '0' } });
   assert.ok(!filled.fails.some((f) => f.startsWith('Liquidity')), filled.fails.join());
   const near = fails({ security: { ...inputs(MINTS.clean).security, top_10_holder_rate: '0.3004' } });
@@ -467,14 +474,33 @@ test('smart wallets: a re-entry is a holder, an add is the newest buy, old posit
   const dir = mkdtempSync(join(tmpdir(), 'sieve-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const scanner = new Scanner({ api: {}, store: new Store(join(dir, 'state.json')), config: CONFIG });
-  scanner.addTrades([tr('buy', 3600, 500)]);
-  const windowStart = now - CONFIG.smart.windowMin * 60;
-  const holder = { address: 'a', buy_amount_cur: 9000, buy_volume_cur: 4000, start_holding_at: now - 3 * 86400, sell_amount_percentage: 0 };
-  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [holder], now, windowStart));
-  assert.equal(smartSignals([...scanner.trades.values()], CONFIG.smart, now).length, 1, 'the add from an hour ago survives the holder snapshot');
-  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [{ ...holder, sell_amount_percentage: 0.9 }], now + 1, windowStart));
-  assert.equal(smartSignals([...scanner.trades.values()], CONFIG.smart, now).length, 0, 'but not once the holder list says it sold most');
+  const signals = () => smartSignals([...scanner.trades.values()], CONFIG.smart, now);
+  // A position three days old that added an hour ago: the holder list must not erase the add.
+  scanner.addTrades([tr('buy', 3600, 1000)]);
+  const holder = { address: 'a', buy_amount_cur: 11_000, buy_volume_cur: 4000, start_holding_at: now - 3 * 86400, sell_amount_percentage: 0 };
+  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [holder], now - 1800));
+  assert.equal(signals().length, 1, 'the add survives the holder snapshot');
+  assert.equal(signals()[0].wallets[0].usd, 500, 'only the money put in inside the window counts');
+  // Trimming the size of the add is 9% of the whole position, not an exit.
+  scanner.addTrades([tr('sell', 600, 1000)]);
+  assert.equal(signals().length, 1, 'a small trim of a long-held position is not a sale');
+  scanner.addTrades(snapshotTrades(MINTS.clean, 'X', [{ ...holder, sell_amount_percentage: 0.9 }], now - 60));
+  assert.equal(signals().length, 0, 'but it is once the holder list says most is sold');
   assert.equal(scanner.addTrades([tr('buy', 40 * 3600, 5)]).length, 0, 'a trade already too old is not reported as new');
+
+  // A position that began inside the window keeps its adds when the holder list is read.
+  const two = new Scanner({ api: {}, store: new Store(join(dir, 'two.json')), config: CONFIG });
+  two.addTrades([tr('buy', 1200, 300, 300, 'b')]);
+  two.addTrades(snapshotTrades(MINTS.clean, 'X', [{ address: 'b', buy_amount_cur: 1300, buy_volume_cur: 900, start_holding_at: now - 36_000 }], now - 60));
+  const [b] = smartSignals([...two.trades.values()], CONFIG.smart, now);
+  assert.equal(b.lastBuy, now - 1200, 'newest buy is still the add');
+  assert.equal(b.wallets[0].usd, 900);
+  // Wallets that left long ago, or only trimmed, are not counted as exits.
+  two.addTrades(snapshotTrades(MINTS.clean, 'X', [
+    { address: 'gone', buy_amount_cur: 50, start_holding_at: now - 12 * 86400, end_holding_at: now - 9 * 86400 },
+    { address: 'left', buy_amount_cur: 50, buy_volume_cur: 400, start_holding_at: now - 7200, end_holding_at: now - 3600 },
+  ], now - 30));
+  assert.equal(smartSignals([...two.trades.values()], CONFIG.smart, now)[0].exits, 1);
 });
 
 test('retrace: still falling, one-candle spikes and silent hours are not setups', () => {
@@ -507,6 +533,15 @@ test('social: links are rebuilt from checked pieces, flags and well-known holder
   assert.equal(s.kols, 1);
   assert.ok(s.line.includes('bansemb') && s.line.includes('community takeover'));
   assert.deepEqual(s.flags, ['X account was renamed 2 times', 'Logo is also used by another coin']);
+  // A link that cannot safely become a button still counts as the coin having socials.
+  const odd = socialOf({ link: { twitter_username: '', website: 'http://coin.fun' } }, { twitter_username: 'i/communities/189', telegram: 'https://t.me/+AbC-dEf' });
+  assert.deepEqual(odd.flags, []);
+  assert.equal(odd.x, undefined);
+  assert.equal(odd.tg, 'https://t.me/+AbC-dEf');
+  assert.ok(odd.line.includes('X + Telegram + website'));
+  assert.equal(socialOf({ dev: { cto_flag: 0 } }, { cto_flag: 1, twitter: 'x.com/good?s=21' }).line, 'community takeover · X');
+  assert.doesNotThrow(() => socialOf({}, {}, [{ tags: 'kol' }, null]));
+  assert.equal(socialOf({ link: { twitter_username: 'home' } }).x, undefined);
   assert.equal(socialOf({ link: { twitter_username: 'https://evil.example/x' } }).x, undefined);
   assert.deepEqual(socialOf().flags, ['No X, Telegram or website']);
 });

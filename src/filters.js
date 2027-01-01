@@ -40,8 +40,8 @@ export const FIELDS = [
   field('smart', 'minHoldFraction', 'Still holding at least', 'pct', 0.1, 1),
   ...SOCIAL('smart'),
 
-  field('retrace', 'zoneLow', 'Retrace zone from', 'fib', 0.3, 0.99, 'retrace', 'min'),
-  field('retrace', 'zoneHigh', 'Retrace zone to', 'fib', 0.3, 0.99, 'retrace', 'max'),
+  field('retrace', 'zoneLow', 'Retrace zone from', 'fib', 0.3, 0.99, 'zoneAt', 'min'),
+  field('retrace', 'zoneHigh', 'Retrace zone to', 'fib', 0.3, 0.99, 'zoneAt', 'max'),
   field('retrace', 'minPumpMultiple', 'Ran up at least', 'x', 1, 1000, 'multiple', 'min'),
   field('retrace', 'minVolume24h', '24h volume at least', 'usd', 0, 100_000_000, 'volume24h', 'min'),
   field('retrace', 'highVolume24h', 'Highlight 24h volume from', 'usd', 0, 100_000_000),
