@@ -1,4 +1,4 @@
-import { assess, obviousReject } from './safety.js';
+import { assess, obviousReject, noPoolYet } from './safety.js';
 import { PAGES } from '../config.js';
 import {
   smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
@@ -17,6 +17,8 @@ const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_ho
 // sweep. That keeps the live feed (which only reaches back minutes) read often.
 const SMART_CHECKS = 4;
 const RECHECK = { changed: 2 * 60, listed: 20 * 60, soft: 10 * 60, other: 2 * 3600 };
+const HOLD_READ_AGAIN = 5 * 60;
+const RETIRE_AFTER_START = 10 * 60;
 const LISTING_FRESH = 15 * 60; // a listing row older than this is not trusted for safety numbers
 const BACKFILL_AGAIN = 2 * 3600;
 const PUSH_IF_BOUGHT_WITHIN = 3600; // older buys are listed without a phone alert
@@ -43,6 +45,8 @@ export class Scanner {
     Object.assign(this, { api, store, config, notify, tradeLog, study });
     this.trades = new Map();
     this.smartChecked = new Map();
+    this.holdRead = new Map(); // coin -> when its smart-holder list was last read before a sold alert
+    this.startedAt = nowSec();
     this.backfilled = new Map();
     this.cache = new Map();
     this.listings = new Map(); // latest listing row per coin (only source of rug_ratio)
@@ -301,13 +305,17 @@ export class Scanner {
     let signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
     // Before telling you the wallets behind an alert have sold, read that coin's own
     // smart-holder list: the trade feed alone cannot tell a small trim from a sale.
-    const alerted = this.leaving(signals, now).filter((s) => !s.quiet).map((s) => s.mint);
-    for (const mint of [...new Set(alerted)].slice(0, 3)) {
+    // Each coin's list is read at most once every few minutes, three coins a sweep.
+    const alerted = [...new Set(this.leaving(signals, now).filter((s) => !s.quiet).map((s) => s.mint))];
+    const unread = alerted.filter((mint) => now - (this.holdRead.get(mint) ?? 0) > HOLD_READ_AGAIN);
+    for (const mint of unread.slice(0, 3)) {
+      this.holdRead.set(mint, now);
       this.keep(snapshotTrades(mint, undefined, await this.api.holders(mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' }), nowSec()));
     }
-    if (alerted.length) signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
-    // After a restart the history is incomplete until the first fill, so nothing is retired before it.
-    if (this.filled || !this.tradeLog) this.retire(signals, now, new Set(alerted.slice(3)));
+    if (unread.length) signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
+    // After a restart the history is incomplete until the first fill, so nothing is retired
+    // before it has run, or ten minutes have passed if it keeps failing.
+    if (this.filled || !this.tradeLog || now - this.startedAt > RETIRE_AFTER_START) this.retire(signals, now, new Set(unread.slice(3)));
     const due = signals
       .map((s) => ({ s, rank: this.smartRank(s, now) }))
       .filter((d) => d.rank !== null)
@@ -487,6 +495,9 @@ export class Scanner {
       // someone took liquidity out. Measured from the alert, and never cleared by a re-check.
       const is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
       // Alerted before it had a pool (or by an older version): the first pool size seen is the baseline.
+      // While the coin has no pool there is nothing to measure: the first pool seen after it moves is the baseline.
+      if (!info || noPoolYet(info)) { if (!s.pooled) Object.assign(s, { liq0: undefined, liqPrice: undefined }); return; }
+      s.pooled = true;
       if (!(s.liq0 > 0) && is > 0 && price > 0) Object.assign(s, { liq0: is, liqPrice: price });
       const was = s.liq0, from = s.liqPrice ?? s.entry;
       const expected = was > 0 && price > 0 && from > 0 ? was * Math.sqrt(Math.min(1, price / from)) : was;

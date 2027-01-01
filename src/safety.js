@@ -64,7 +64,7 @@ export function fundingCluster(wallets, minSize, creator) {
 // for coins that never had a launchpad. Names like "pool_meteora" are pools, not launchpads.
 const launchpadOf = (info) => [info.launchpad, info.launchpad_platform]
   .find((v) => typeof v === 'string' && v && !v.toLowerCase().startsWith('pool_'));
-function noPoolYet(info) {
+export function noPoolYet(info) {
   const status = num(info.launchpad_status);
   return Boolean(launchpadOf(info)) && (status === 0 || status === 2);
 }

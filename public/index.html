@@ -208,7 +208,8 @@ function chips(s) {
 
 const visitedAt = read0('sieveSeen', 0);
 const brokeLow = (s) => s.lane === 'retrace' && s.levels?.floor > 0 && s.lastPrice < s.levels.floor * 0.97;
-const sunk = (s) => Boolean(s.turnedBad || s.drained || s.exited || brokeLow(s));
+const crashed = (s) => s.entry > 0 && s.lastPrice > 0 && s.lastPrice < s.entry * 0.4;
+const sunk = (s) => Boolean(s.turnedBad || s.drained || s.exited || brokeLow(s) || crashed(s));
 
 // Cards are built once and then updated, so an open chart stays open through refreshes.
 const cards = new Map();
@@ -229,13 +230,14 @@ function card(s, also = []) {
     visitedAt && s.at > visitedAt ? el('span', 'tag new', 'NEW') : null,
     s.exited ? el('span', 'tag sold', s.exitReason === 'cap' ? 'ABOVE YOUR MARKET CAP LIMIT' : 'SMART WALLETS SOLD') : null,
     brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
+    crashed(s) ? el('span', 'tag sold', 'DOWN 60%+ SINCE ALERT') : null,
     s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
   ].filter(Boolean);
   c.info.replaceChildren(...[
     el('div', 'top', el('span', 'sym', s.symbol), el('span', '', c.star, el('span', 'score', `${s.score}/100`))),
     tags.length ? el('div', '', ...tags) : null,
     s.highVolume ? el('span', 'badge', `★ ${usd(state.volume.high).replace('.0k', 'k')}+ volume`) : null,
-    el('div', 'meta', `${usd(s.marketCap)} · ${s.lastBuy ? `newest buy ${ago(s.lastBuy)}` : `alerted ${ago(s.at)}`} · since ${s.quiet ? 'listed' : 'alert'} `,
+    el('div', 'meta', `${usd(s.supply > 0 && s.lastPrice > 0 ? s.lastPrice * s.supply : s.marketCap)} · ${s.lastBuy ? `newest buy ${ago(s.lastBuy)}` : `alerted ${ago(s.at)}`} · since ${s.quiet ? 'listed' : 'alert'} `,
       el('span', change > 0 ? 'good' : change < 0 ? 'bad' : '', change == null ? '–' : signed(change)), peak ? ` (peak ${signed(peak)})` : ''),
     s.drained ? el('div', 'bad', s.drained) : null,
     s.turnedBad ? el('div', 'bad', `Now failing safety: ${s.turnedBad.join(', ')}`) : null,
