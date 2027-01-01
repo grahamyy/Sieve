@@ -13,7 +13,7 @@ const r3 = (x) => (Number.isFinite(x) ? Math.round(x * 1000) / 1000 : undefined)
 
 export function replay(candles, cfg) {
   const c = candles
-    .map((k) => ({ time: toSec(num(k.time)), high: num(k.high), low: num(k.low), close: num(k.close), amount: num(k.amount) || 0 }))
+    .map((k) => ({ time: toSec(num(k.time)), high: num(k.high), low: num(k.low), close: num(k.close), volume: k.volume, amount: k.amount }))
     .filter((k) => k.time && k.high > 0 && k.low > 0 && k.close > 0)
     .sort((a, b) => a.time - b.time);
   const out = [];

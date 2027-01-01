@@ -87,6 +87,7 @@ export class Scanner {
     else {
       holders = await this.api.holders(mint);
       traders = await this.api.traders(mint);
+      if (this.tradeLog !== undefined || this.trades.size) this.keepHolds(mint, holders);
     }
     const safeties = partial ? early : judge({ mint, info, security, listing: row, holders, traders });
     const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safeties, partial, social: socialOf(info, row, holders) };
@@ -225,15 +226,26 @@ export class Scanner {
     }
   }
 
-  // Coins whose wallets have since sold come off the Smart buys list.
-  retire(signals, now) {
+  // Cards on the Smart list whose wallets no longer show as holding.
+  leaving(signals, now) {
     const holding = new Set(signals.map((s) => s.mint));
     const known = new Set([...this.trades.values()].map((t) => t.base_address));
     const since = now - this.config.smart.windowMin * 60;
-    const gone = new Set(this.store.data.signals
-      .filter((s) => s.lane === 'smart' && !s.exited && s.lastBuy >= since && known.has(s.mint) && !holding.has(s.mint))
-      .map((s) => s.mint));
-    for (const mint of gone) this.leave(mint, now);
+    return this.store.data.signals
+      .filter((s) => s.lane === 'smart' && !s.exited && s.lastBuy >= since && known.has(s.mint) && !holding.has(s.mint));
+  }
+
+  // Coins whose wallets have since sold come off the Smart buys list. `wait` holds back
+  // coins whose holder list has not been re-read yet.
+  retire(signals, now, wait = new Set()) {
+    for (const mint of new Set(this.leaving(signals, now).map((s) => s.mint))) if (!wait.has(mint)) this.leave(mint, now);
+  }
+
+  // The holder rows a safety check fetched also say what our tracked wallets hold.
+  keepHolds(mint, holders) {
+    const ours = new Set();
+    for (const t of this.trades.values()) if (t.base_address === mint) ours.add(t.maker);
+    if (ours.size) this.keep(snapshotTrades(mint, undefined, holders.filter((h) => ours.has(h.address)), nowSec()));
   }
 
   async checkSmart(s) {
@@ -286,8 +298,16 @@ export class Scanner {
     const now = nowSec();
     const mine = new Set(this.store.data.wallets.map((w) => w.address));
     const funnel = {};
-    const signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
-    this.retire(signals, now);
+    let signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
+    // Before telling you the wallets behind an alert have sold, read that coin's own
+    // smart-holder list: the trade feed alone cannot tell a small trim from a sale.
+    const alerted = this.leaving(signals, now).filter((s) => !s.quiet).map((s) => s.mint);
+    for (const mint of [...new Set(alerted)].slice(0, 3)) {
+      this.keep(snapshotTrades(mint, undefined, await this.api.holders(mint, { tag: 'smart_degen', order_by: 'buy_volume_cur' }), nowSec()));
+    }
+    if (alerted.length) signals = smartSignals([...this.trades.values()], this.config.smart, now, mine, funnel);
+    // After a restart the history is incomplete until the first fill, so nothing is retired before it.
+    if (this.filled || !this.tradeLog) this.retire(signals, now, new Set(alerted.slice(3)));
     const due = signals
       .map((s) => ({ s, rank: this.smartRank(s, now) }))
       .filter((d) => d.rank !== null)
@@ -319,6 +339,7 @@ export class Scanner {
       }
       this.keep(snapshotTrades(r.address, r.symbol, holders, nowSec()));
     });
+    this.filled = true;
     console.log(`[backfill] ${due.length} of ${rows.length} coins read ${JSON.stringify(seen)}`);
     return { listed: rows.length, checked: due.length, ...seen };
   }
@@ -464,8 +485,11 @@ export class Scanner {
       // The same answer carries the pool size. A pool shrinks as the price falls (by about
       // the square root of the price move), so only a fall well beyond that is flagged:
       // someone took liquidity out. Measured from the alert, and never cleared by a re-check.
-      const was = s.liq0, is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
-      const expected = was > 0 && price > 0 && s.entry > 0 ? was * Math.sqrt(Math.min(1, price / s.entry)) : was;
+      const is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
+      // Alerted before it had a pool (or by an older version): the first pool size seen is the baseline.
+      if (!(s.liq0 > 0) && is > 0 && price > 0) Object.assign(s, { liq0: is, liqPrice: price });
+      const was = s.liq0, from = s.liqPrice ?? s.entry;
+      const expected = was > 0 && price > 0 && from > 0 ? was * Math.sqrt(Math.min(1, price / from)) : was;
       if (was > 0 && is !== undefined && is < expected * 0.6) {
         s.drained = `Liquidity fell ${pct(1 - is / was)} since the alert (${usd(was)} to ${usd(is)})`;
       }
@@ -483,7 +507,7 @@ export class Scanner {
     const now = nowSec();
     const rows = this.api.candles(mint, frame, now - CHART_FRAMES[frame] * CHART_CANDLES, now, true)
       .then((list) => list
-        .map((k) => [toSec(num(k.time)), num(k.open), num(k.high), num(k.low), num(k.close), num(k.amount) || 0])
+        .map((k) => [toSec(num(k.time)), num(k.open), num(k.high), num(k.low), num(k.close), num(k.volume) ?? num(k.amount) ?? 0])
         .filter((k) => k.slice(0, 5).every((v) => v > 0))
         .sort((a, b) => a[0] - b[0])
         .slice(-CHART_CANDLES));

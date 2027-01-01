@@ -7,14 +7,16 @@ const yes = (v) => v === true || num(v) > 0 || flag(v) === true;
 const plain = (v) => String(v ?? '').replace(/[^A-Za-z0-9_ .-]/g, '').trim().slice(0, 24);
 
 // The first value that is actually filled in ("" and null count as missing).
-const filled = (...vals) => vals.find((v) => v !== undefined && v !== null && String(v).trim() !== '');
+const EMPTY = new Set(['', '-', '--', 'n/a', 'na', 'none', 'null', 'undefined', 'nil']);
+const filled = (...vals) => vals.find((v) => v !== undefined && v !== null && !EMPTY.has(String(v).trim().toLowerCase()));
 // True if either source says so: a 0 in one must not hide a 1 in the other.
 const either = (...vals) => vals.some(yes);
 const most = (...vals) => Math.max(0, ...vals.map((v) => (Array.isArray(v) ? v.length : num(v) || 0)));
 
 const RESERVED = new Set(['home', 'i', 'search', 'explore', 'intent', 'share', 'hashtag', 'settings', 'messages', 'notifications', 'compose']);
 function xHandle(v) {
-  const m = String(v ?? '').trim().match(/^(?:https?:\/\/)?(?:(?:www\.|mobile\.)?(?:x|twitter)\.com\/)?@?([A-Za-z0-9_]{1,15})\/?(?:\?[^\s]*)?$/);
+  // A full address must be on x.com or twitter.com; a bare handle may stand alone.
+  const m = String(v ?? '').trim().match(/^(?:(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\/|@)?([A-Za-z0-9_]{1,15})\/?(?:\?[^\s]*)?$/);
   return m && !RESERVED.has(m[1].toLowerCase()) && !/^\d+$/.test(m[1]) ? m[1] : undefined;
 }
 function telegram(v) {
@@ -43,7 +45,8 @@ export function socialOf(info = {}, row = {}, holders = []) {
   const web = website(rawWeb);
 
   const known = rows.filter((h) => h && !h.end_holding_at && tagsOf(h).some((t) => t === 'kol' || t === 'renowned'));
-  const names = known.map((h) => plain(h.twitter_username || h.name)).filter(Boolean).slice(0, 3);
+  // Only X usernames are shown (a free-text display name could say anything).
+  const names = known.map((h) => xHandle(h.twitter_username)).filter(Boolean).map((n) => `@${n}`).slice(0, 3);
   const kols = Math.max(known.length, most(info?.wallet_tags_stat?.renowned_wallets, row.renowned_count));
 
   const flags = [];
@@ -69,7 +72,9 @@ export function socialOf(info = {}, row = {}, holders = []) {
   if (have.length) good.push(have.join(' + '));
 
   let host;
-  try { host = web ? new URL(web).hostname.slice(0, 40) : undefined; } catch { /* no host */ }
+  // The end of a hostname is what identifies the site, so a long one is never cut there.
+  try { host = web ? new URL(web).hostname : undefined; } catch { /* no host */ }
+  if (host && host.length > 24) host = `…${host.slice(-23)}`;
   return {
     x: handle ? `https://x.com/${handle}` : undefined, tg, web, host,
     kols, flags,

@@ -83,7 +83,7 @@ export function smartSignals(trades, cfg, now, mine = new Set(), funnel = {}) {
       } else if (hold.closed) {
         // The holder list says it sold out. Anything it bought after that read is a new position.
         w = position(maker, live.filter((t) => toSec(num(t.timestamp)) > hold.snap));
-        if (!w) { if (hold.endedAt >= since) { funnel.buys += 1; out1(null, 'sold'); } continue; }
+        if (!w) { if (hold.endedAt >= since && (num(hold.amount_usd) ?? 0) >= cfg.minBuyUsd) { funnel.buys += 1; out1(null, 'sold'); } continue; }
         left = w.closed || w.soldUnknown || (w.sold > 0 && 1 - w.sold / w.bought < cfg.minHoldFraction);
       } else {
         // Totals from the holder list, timing from the live trades, plus what happened since it was read.
@@ -170,7 +170,7 @@ export function smartStrength(s, still, now) {
 // candle counts as closed, which is what replaying history needs.
 export function analyzeRetrace(candles, cfg, now) {
   const c = candles
-    .map((k) => ({ t: toSec(num(k.time)), high: num(k.high), low: num(k.low), close: num(k.close), usd: num(k.amount) || 0 }))
+    .map((k) => ({ t: toSec(num(k.time)), high: num(k.high), low: num(k.low), close: num(k.close), usd: num(k.volume) ?? num(k.amount) ?? 0 }))
     .filter((k) => k.t && k.high > 0 && k.low > 0 && k.close > 0)
     .sort((a, b) => a.t - b.t);
   if (c.length < 8) return null;

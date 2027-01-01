@@ -156,7 +156,7 @@ function links(mint, first) {
 // Links the coin's creator supplied. The server only passes on x.com, t.me and https addresses.
 function socialLinks(so) {
   const ok = (u, start) => typeof u === 'string' && u.startsWith(start);
-  const list = [ok(so?.x, 'https://x.com/') && anchor('X', so.x), ok(so?.tg, 'https://t.me/') && anchor('Telegram', so.tg), ok(so?.web, 'https://') && anchor(so.host ? String(so.host).slice(0, 22) : 'Website', so.web)].filter(Boolean);
+  const list = [ok(so?.x, 'https://x.com/') && anchor('X', so.x), ok(so?.tg, 'https://t.me/') && anchor('Telegram', so.tg), ok(so?.web, 'https://') && anchor(typeof so.host === 'string' && so.host.length <= 24 ? so.host : 'Website', so.web)].filter(Boolean);
   return list.length ? el('div', 'acts', ...list) : null;
 }
 
@@ -399,6 +399,7 @@ const plainError = (name, text) => (/fetch failed|ENOTFOUND|ECONN|ETIMEDOUT|time
   ? 'Can’t reach GMGN right now. Lists may be out of date.'
   : `${SCANS[name] || name}: ${text}`);
 const showRejects = {};
+const done = new Set(); // coins on the Check tab whose check has finished
 const busy = new Set(), note = {}, checked = new Map(), checkCharts = new Map();
 let filtering = false; // is the filter panel open?
 
@@ -499,7 +500,7 @@ function renderBar() {
   $('refresh').disabled = busy.has(tab);
   $('refresh').textContent = busy.has(tab) ? 'Refreshing…' : '↻ Refresh';
   $('age').textContent = note[tab] || (
-    tab === 'check' ? (checked.size ? `${checked.size} checked` : 'No coins checked yet')
+    tab === 'check' ? (!checked.size ? 'No coins checked yet' : done.size < checked.size ? `${done.size} of ${checked.size} checked` : `${checked.size} checked`)
     : tab === 'smart' && st?.waiting ? `${st.waiting} coins still to check`
     : st?.running ? 'Scanning now…'
     : st?.error ? plainError(LANE[tab], st.error)
@@ -516,6 +517,9 @@ const tabButtons = Object.entries(TABS).map(([key, label]) => {
 });
 $('nav').replaceChildren(...tabButtons.map(([, b]) => b));
 
+// "Top 10 holders 31.2% (max 30%)" -> "Top 10 holders": the limit's name without its numbers.
+const reasonName = (why) => why.replace(/^No data: /, '').split(':')[0]
+  .replace(/\s+\$?[\d.,?]+\s*[%a-z]*\s*(\([^)]*\))?$/i, '').replace(/\s*\(\d+ wallets?\)$/, '').trim();
 // Why coins were turned away on this screen, with the limit each one failed.
 const rejectToggle = el('button', 'wide', '');
 rejectToggle.onclick = () => { showRejects[tab] = !showRejects[tab]; render(); };
@@ -526,7 +530,7 @@ function renderRejects(count) {
   if (!open) return sync($('rejected'), [rejectToggle]);
   const list = state.rejects[tab];
   const tally = new Map();
-  for (const r of list) for (const why of r.reasons) { const k = why.replace(/^No data: /, '').replace(/[\s:]+[\d$?(].*$/, ''); tally.set(k, (tally.get(k) || 0) + 1); }
+  for (const r of list) for (const why of r.reasons) { const k = reasonName(why); tally.set(k, (tally.get(k) || 0) + 1); }
   const common = [...tally].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} (${n})`).join(', ');
   const near = list.filter((r) => r.near).length;
   $('rejected').replaceChildren(rejectToggle,
@@ -641,15 +645,22 @@ const isAddress = (a) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
 function dropChecked(address) {
   checked.get(address)?.remove();
   checked.delete(address);
+  done.delete(address);
   checkCharts.delete(address);
   render();
 }
 // Starred coins appear on the Check tab each time it is opened: a row for every one
 // straight away, then each is checked in turn.
 let checkOpened = false, checking = Promise.resolve();
+function closer(address) {
+  const close = el('button', 'x', '×');
+  close.setAttribute('aria-label', 'Remove this coin');
+  close.onclick = () => { starred = starred.filter((m) => m !== address); saveStars(); dropChecked(address); paintStars(); };
+  return close;
+}
 function placeholder(address) {
   if (checked.has(address)) return false;
-  const box = el('div', 'card', el('div', 'meta', `${address.slice(0, 6)}…${address.slice(-4)} · waiting to be checked`));
+  const box = el('div', 'card', el('div', 'top', el('span', 'meta', `${address.slice(0, 6)}…${address.slice(-4)} · waiting to be checked`), closer(address)));
   checked.set(address, box);
   $('results').prepend(box);
   return true;
@@ -673,9 +684,7 @@ async function checkCoin(address) {
     $('results').prepend(box);
     render();
   } // a re-check keeps the old result (and its open chart) on screen until the new one arrives
-  const close = el('button', 'x', '×');
-  close.setAttribute('aria-label', 'Remove this coin');
-  close.onclick = () => { starred = starred.filter((m) => m !== address); saveStars(); dropChecked(address); paintStars(); };
+  const close = closer(address);
   try {
     const r = await call('/api/check', { address });
     if (!checked.has(address)) return; // removed while it was loading
@@ -707,6 +716,8 @@ async function checkCoin(address) {
   } catch (e) {
     box.replaceChildren(el('div', 'top', el('span', 'meta', `${address.slice(0, 6)}…${address.slice(-4)}`), close), el('div', 'bad', e.message));
   }
+  if (checked.has(address)) done.add(address);
+  render();
 }
 
 function submitAddress() {
@@ -770,6 +781,7 @@ $('testAlert').onclick = async () => {
     const { ok } = await call('/api/test-alert', {});
     $('testAlert').textContent = ok ? 'Sent' : 'Not sent: check alert settings';
   } catch (e) { $('testAlert').textContent = e.message; }
+  setTimeout(() => { $('testAlert').textContent = 'Send test alert'; }, 4000);
 };
 
 render();

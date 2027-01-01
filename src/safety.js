@@ -10,18 +10,21 @@ const funderOf = (w) => w.native_transfer?.from_address || w.native_transfer?.ad
 // lock contract) and exchange wallets are not people holding the coin.
 // While a coin has no pool yet, the program account holding supply is its launchpad curve.
 // After that a program account is counted like anyone else: it can be a team vault.
-const isRealWallet = (w, mint, noPool = false) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint
-  && !(noPool && w.is_on_curve === false) && !w.exchange;
+const isRealWallet = (w, mint, curve) => ![1, 2].includes(num(w.addr_type)) && w.address !== mint
+  && w.address !== curve && !w.exchange;
+// The launchpad curve: the largest program account, while the coin has no pool yet.
+const curveOf = (holders, noPool) => (noPool ? holders.filter((w) => w.is_on_curve === false)
+  .sort((a, b) => (num(b.amount_percentage) || 0) - (num(a.amount_percentage) || 0))[0]?.address : undefined);
 const sum = (rows, f) => rows.reduce((a, r) => a + (f(r) || 0), 0);
 
 // Supply that went to wallets buying in the first seconds. GMGN reports what a wallet
 // bought over its whole life, so a wallet is counted for no more than it could still
 // have from that first buy: what it holds, or what it bought less what it sold.
-export function blockZero({ holders, traders, created, supply, seconds, mint, noPool = false }) {
+export function blockZero({ holders, traders, created, supply, seconds, mint, curve }) {
   if (!created || !supply) return undefined;
   const wallets = new Map();
   const known = (w) => Object.fromEntries(Object.entries(w).filter(([, v]) => v !== undefined && v !== null));
-  for (const w of [...traders, ...holders]) if (isRealWallet(w, mint, noPool)) wallets.set(w.address, { ...wallets.get(w.address), ...known(w) });
+  for (const w of [...traders, ...holders]) if (isRealWallet(w, mint, curve)) wallets.set(w.address, { ...wallets.get(w.address), ...known(w) });
   const timed = [...wallets.values()].filter((w) => num(w.start_holding_at) > 0);
   if (!timed.length) return undefined;
   const early = timed
@@ -98,8 +101,9 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   // A coin with no launchpad starts trading when its pool opens, not when it is created.
   const created = !(made > 0) ? (opened > 0 ? opened : undefined)
     : !launchpadOf(info) && opened > 0 ? Math.max(toSec(made), toSec(opened)) : made;
-  const real = holders.filter((w) => isRealWallet(w, mint, onCurve));
-  const programHeld = onCurve ? 0 : sum(holders.filter((w) => w.is_on_curve === false && isRealWallet(w, mint)), (w) => num(w.amount_percentage));
+  const curve = curveOf(holders, onCurve);
+  const real = holders.filter((w) => isRealWallet(w, mint, curve));
+  const programHeld = sum(real.filter((w) => w.is_on_curve === false), (w) => num(w.amount_percentage));
 
   const mintOk = flag(first(security.renounced_mint, listing.renounced_mint));
   const freezeOk = flag(first(security.renounced_freeze_account, listing.renounced_freeze_account));
@@ -131,7 +135,7 @@ export function assess({ mint, info = {}, security = {}, listing = {}, holders =
   atMost(cluster.dev ? `Wallets the dev paid for (${cluster.size})` : `Same-funder cluster (${cluster.size} wallets)`, m.cluster, limits.maxClusterHold);
 
   const zero = traders.length
-    ? blockZero({ holders, traders, created, supply, seconds: limits.blockZeroSeconds, mint, noPool: onCurve })
+    ? blockZero({ holders, traders, created, supply, seconds: limits.blockZeroSeconds, mint, curve })
     : undefined;
   m.blockZero = zero?.total;
   atMost('Block-zero buys', zero?.total, limits.maxBlockZeroTotal);

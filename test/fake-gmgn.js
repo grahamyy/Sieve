@@ -72,7 +72,9 @@ export function fakeData(path, q) {
     const closes = [1, 1.6, 2.4, 3.5, 5, 4.2, 3.6, 3.0, 2.6, 2.3, 2.1, 1.95, 1.84, 1.85, 1.87, 1.86];
     return { list: closes.map((c, i) => ({
       time: (start + i * 900) * 1000, open: String(c), close: String(c), high: String(c), low: String(c),
-      amount: String((i < 6 ? 60_000 : 4_000) * (mint === MINTS.quiet ? 0.03 : 1)),
+      // volume is in dollars, amount in tokens (as GMGN sends them)
+      volume: String((i < 6 ? 60_000 : 4_000) * (mint === MINTS.quiet ? 0.03 : 1)),
+      amount: String(((i < 6 ? 60_000 : 4_000) * (mint === MINTS.quiet ? 0.03 : 1)) / c),
     })) };
   }
   if (path === '/v1/user/wallet_activity') return { activities: [] };

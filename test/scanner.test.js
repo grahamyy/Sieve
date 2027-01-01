@@ -81,7 +81,7 @@ test('retrace: in the zone only after a real run, pullback and volume fade', () 
   assert.equal(r.ok, true);
   assert.ok(Math.abs(r.retrace - 0.785) < 0.001);
   assert.equal(analyzeRetrace(candles.slice(0, 8), CONFIG.retrace).ok, false);
-  const loud = candles.map((k) => ({ ...k, amount: '60000' }));
+  const loud = candles.map((k) => ({ ...k, volume: '60000' }));
   assert.equal(analyzeRetrace(loud, CONFIG.retrace).ok, false);
 });
 
@@ -456,6 +456,9 @@ test('program accounts are not whales, a filled launchpad coin is not failed on 
   const near = fails({ security: { ...inputs(MINTS.clean).security, top_10_holder_rate: '0.3004' } });
   assert.ok(near.fails.includes('Top 10 holders 30.04% (max 30%)'), near.fails.join());
   assert.equal(near.hard, false);
+  // On a launchpad only the curve itself is excused: a second program account is a holder.
+  const stash = { address: 'Stash', addr_type: 0, is_on_curve: false, amount_percentage: 0.12 };
+  assert.ok(fails({ info: onPad, holders: [...inputs(MINTS.clean).holders, curve, stash] }).fails.some((f) => f.startsWith('Biggest holder 12%')));
   assert.equal(near.checks.find((c) => c.name === 'Top 10 holders').status, 'fail');
   assert.equal(fails({ security: { ...inputs(MINTS.clean).security, renounced_mint: false } }).hard, true);
 });
@@ -531,7 +534,7 @@ test('social: links are rebuilt from checked pieces, flags and well-known holder
   assert.equal(s.tg, 'https://t.me/goodcoin');
   assert.equal(s.web, undefined);
   assert.equal(s.kols, 1);
-  assert.ok(s.line.includes('bansemb') && s.line.includes('community takeover'));
+  assert.ok(!s.line.includes('ansem') && s.line.includes('community takeover'), 'a name that is not a plain X handle is not shown');
   assert.deepEqual(s.flags, ['X account was renamed 2 times', 'Logo is also used by another coin']);
   // A link that cannot safely become a button still counts as the coin having socials.
   const odd = socialOf({ link: { twitter_username: '', website: 'http://coin.fun' } }, { twitter_username: 'i/communities/189', telegram: 'https://t.me/+AbC-dEf' });
@@ -542,6 +545,10 @@ test('social: links are rebuilt from checked pieces, flags and well-known holder
   assert.equal(socialOf({ dev: { cto_flag: 0 } }, { cto_flag: 1, twitter: 'x.com/good?s=21' }).line, 'community takeover · X');
   assert.doesNotThrow(() => socialOf({}, {}, [{ tags: 'kol' }, null]));
   assert.equal(socialOf({ link: { twitter_username: 'home' } }).x, undefined);
+  assert.equal(socialOf({ link: { twitter_username: 'https://evilsite' } }).x, undefined);
+  assert.deepEqual(socialOf({ link: { twitter_username: 'N/A', telegram: '-' } }).flags, ['No X, Telegram or website']);
+  assert.equal(socialOf({ link: { website: 'https://pump.fun.claim-airdrop-rewards.xyz/' } }).host, '…aim-airdrop-rewards.xyz');
+  assert.equal(socialOf({}, {}, [{ tags: ['kol'], twitter_username: 'ansem' }]).line, '1 well-known wallet holding (@ansem)');
   assert.equal(socialOf({ link: { twitter_username: 'https://evil.example/x' } }).x, undefined);
   assert.deepEqual(socialOf().flags, ['No X, Telegram or website']);
 });
