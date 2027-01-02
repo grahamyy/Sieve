@@ -117,7 +117,7 @@ export class Lab {
     const { charts } = this.built, rows = q.get('on2') === 'young' ? this.built.young : this.built.rows, rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
     const on = (q.get('on') || '0').split('+').map(Number), test = (q.get('test') || '1').split('+').map(Number), keep = parseFilter(q.get('filter'));
     if ([...on, ...test].includes(2) && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');
-    const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t, rule) });
+    const lag = +(q.get('lag') || 0), mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t + lag, rule) });
     const train = rows.filter((r) => on.includes(r.set) && keep(r)).map(mark).filter((r) => r.y), held = rows.filter((r) => test.includes(r.set) && keep(r)).map(mark).filter((r) => r.y);
     const drop = (q.get('drop') || '').split(','), only = q.get('only')?.split(',');
     const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
