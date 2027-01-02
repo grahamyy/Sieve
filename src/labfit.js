@@ -1,7 +1,7 @@
 // Questions asked of the collected coins. Every hour of every coin becomes a row: what could be
 // seen then, and what came next. Wallets are judged only on coins that were over by then.
 import { readChart } from './chartread.js';
-import { buyerFacts, WalletBook } from './wallets.js';
+import { buyerFacts, followFacts, WalletBook } from './wallets.js';
 import { outcome } from './history.js';
 import { winnerFacts } from './winner.js';
 import { alphaScore } from './alpha.js';
@@ -177,11 +177,7 @@ export function addWallets(rows, evs) {
   for (const r of rows) {
     const buys = by.get(r.mint) ?? [];
     Object.assign(r, buyerFacts(buys, r.t));
-    // Counts of followed wallets err on the safe side: in a coin that later ran, later big buyers push
-    // early ones off the list of 100, so a good coin shows fewer of them here than it would have live.
-    const inn = buys.filter((x) => x.start <= r.t - 60 && (!x.end || x.end > r.t) && x.rl >= 3 && !x.bad), p = inn.filter((x) => x.lead > 0.08);
-    r.provHold = p.length; r.prov1 = p.filter((x) => x.start > r.t - HOUR).length; r.prov4 = p.filter((x) => x.start > r.t - 4 * HOUR).length;
-    r.provSum = inn.reduce((a, x) => a + x.lead, 0); r.sum4 = inn.filter((x) => x.start > r.t - 4 * HOUR).reduce((a, x) => a + x.lead, 0);
+    Object.assign(r, followFacts(buys, r.t));
   }
   return rows;
 }

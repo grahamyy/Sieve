@@ -133,10 +133,10 @@ export class Lab {
     // &save=winner writes the finished model for the live app, with the score each share of hours reached.
     if (q.get('save') === 'winner') {
       const sorted = [...ranked].reverse(), scale = Array.from({ length: 101 }, (_, i) => +sorted[Math.min(sorted.length - 1, Math.floor((i / 100) * sorted.length))].toFixed(5));
-      writeFileSync(join(this.dir, '..', 'winnermodel.json'), JSON.stringify({ made: nowSec(), rule, coins: new Set(train.map((r) => r.mint)).size, rows: train.length, use, scale, model }));
+      writeFileSync(join(this.dir, '..', 'winnermodel.json'), JSON.stringify({ made: nowSec(), rule, coins: new Set(train.map((r) => r.mint)).size, rows: train.length, use, scale, mid: Object.fromEntries(use.map((n) => { const v = train.map((r) => r[n]).filter(Number.isFinite).sort((a, b) => a - b); return [n, v[v.length >> 1]]; })), model }));
     }
     return { trained: train.length, coins: new Set(train.map((r) => r.mint)).size, tested: held.length, testCoins: new Set(held.map((r) => r.mint)).size,
-      auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), train: q.get('both') ? top(train) : undefined, test: top(held) };
+      auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), bands: [[0.05, 0], [0.1, 0.05], [0.3, 0.1], [1, 0.3]].map(([x, y]) => { const l = firstOnly(held.filter((r) => (x === 1 || r.p >= cut(x)) && (!y || r.p < cut(y)))); return { share: [y, x], ...stat(l), sure: spread(l) }; }), train: q.get('both') ? top(train) : undefined, test: top(held) };
   }
 
   // Questions run as jobs in a worker: ask with &job=name, then read the answer with ?job=name.
