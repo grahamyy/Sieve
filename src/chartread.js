@@ -16,6 +16,7 @@ export const cleanCandles = (list) => list
 const sum = (xs, f) => xs.reduce((a, x) => a + f(x), 0);
 const ema = (xs, n) => { let e = xs[0]; const a = 2 / (n + 1); for (const x of xs) e = e + a * (x - e); return e; };
 
+// GMGN sends at most 100 candles: 25 hours of them.
 // Everything known about the chart at time `t`, from candles that had closed by then.
 export function readChart(candles, t) {
   const c = candles.filter((k) => k.t + BAR <= t && k.t > t - 48 * HOUR);

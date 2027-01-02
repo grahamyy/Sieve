@@ -192,7 +192,7 @@ async function handle(req, res) {
       return send(res, 200, { row, info: await scanner.api.info(row.address) });
     }
     if (!q('from')) return send(res, 200, { ...lab.status(), memMb: Math.round(process.memoryUsage().rss / 1e6) });
-    if (!allowed('lab', 200, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
+    if (!allowed('lab', 400, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
     const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
     const rows = (q('from') === 'smart' ? lab.rowsSmart(rule) : lab.rowsPast(q('set') === null ? 0 : Number(q('set')), rule)).filter(parseFilter(q('f')));
     if (q('fit')) { // learn on set 0, show how it does on set 0 and set 1

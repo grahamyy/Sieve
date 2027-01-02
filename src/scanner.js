@@ -510,11 +510,11 @@ export class Scanner {
     return { listed: rows.size, quoted: quotes.size, charted: scored.length, checked: best.length, passed };
   }
 
-  // Two days of 15-minute candles, kept for ten minutes so a coin is not fetched every sweep.
+  // A day of 15-minute candles (GMGN sends 100 at most), kept for ten minutes so a coin is not fetched every sweep.
   async alphaChart(mint) {
     const now = nowSec(), have = this.alphaCharts.get(mint);
     if (have && now - have.at < 600) return have.candles;
-    const candles = cleanCandles(await this.api.candles(mint, '15m', now - 48 * 3600, now));
+    const candles = cleanCandles(await this.api.candles(mint, '15m', now - 25 * 3600, now));
     this.alphaCharts.set(mint, { at: now, candles });
     if (this.alphaCharts.size > 150) this.alphaCharts.delete(this.alphaCharts.keys().next().value);
     return candles;
