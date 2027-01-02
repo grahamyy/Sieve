@@ -542,9 +542,10 @@ export class Scanner {
   // winner score for every coin in the ages it was tested on, and the full safety check for the best.
   async sweepAlpha() {
     const cfg = this.config.alpha;
-    const range = { min_marketcap: cfg.minMarketCap, max_marketcap: cfg.maxMarketCap };
+    // Only the ages the score was tested on, or older coins would fill most of each list of 100.
+    const range = { min_marketcap: cfg.minMarketCap, max_marketcap: cfg.maxMarketCap, min_created: `${AGES.min * 60}m`, max_created: `${AGES.max * 60}m` };
     const rows = new Map();
-    for (const list of [await this.api.topVolume({ ...range, min_volume: cfg.minVolume24h }), await this.api.activeCoins(range), await this.api.smartCoins(range)]) {
+    for (const list of [await this.api.topVolume({ ...range, min_volume: cfg.minVolume24h }), await this.api.activeCoins(range), await this.api.newCoins(range)]) {
       for (const r of this.remember(list)) if (isMint(r.address)) rows.set(r.address, r);
     }
     const quotes = await this.dex.quotes([...rows.keys()]);
