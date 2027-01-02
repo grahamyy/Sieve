@@ -230,7 +230,7 @@ function alphaPart(s) {
   const box = (label, value, cls) => el('div', '', el('span', '', label), el('b', cls || '', value));
   return [
     a.setup ? el('div', 'setup', `Chart: ${a.setup.name}`) : null,
-    a.setup?.n >= 20 && base ? el('div', 'meta', `In testing ${pct(a.setup.hit)} of these gained 50% before losing 30%, against 27% of all coins.`) : null,
+    a.setup?.n >= 20 && base ? el('div', 'meta', `In testing ${pct(a.setup.hit)} of these gained 50% before losing 30%, against 27% of all coins.`) : a.setup ? el('div', 'meta', 'There is no test result for this setup yet.') : null,
     el('div', 'reasons', ...(a.pros || []).map((w) => el('div', 'pro', w)), ...(a.cons || []).map((w) => el('div', 'con', w))),
     plan ? el('div', 'plan', box('Found at', cap(plan.entry)), box(`Target ${signed(plan.target / plan.entry - 1)}`, cap(plan.target), 'good'), box(`Stop ${signed(plan.stop / plan.entry - 1)}`, cap(plan.stop), 'bad')) : null,
     b && base ? el('div', 'meta', `Past coins scoring ${b.name.toLowerCase()}: ${pct(b.crash)} halved within a day (${pct(base.crash)} of all coins), and ${pct(b.hit)} doubled first (${pct(base.hit)} of all).`) : null,

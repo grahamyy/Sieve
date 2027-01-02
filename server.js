@@ -153,7 +153,7 @@ async function handle(req, res) {
       signals: listed(),
       filters: { fields: FIELDS, rules: valuesOf(live), changed: Object.keys(store.data.rules) },
       scoreboard: store.scoreboard(),
-      alphaTest: { base: MODEL.base, tested: MODEL.tested },
+      alphaTest: { base: MODEL.base, tested: { ...MODEL.tested, base: MODEL.base, bands: [...MODEL.bands].reverse() } },
       wallets: store.data.wallets,
       status: scanner.status,
       rejects: scanner.rejects,
