@@ -4,6 +4,7 @@
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanCandles, readChart, whatNext } from './chartread.js';
+import { MARKET } from './marketcard.js';
 import { num, toSec, nowSec, sleep, isMint, IGNORED_MINTS } from './util.js';
 
 const HOUR = 3600;
@@ -83,12 +84,16 @@ export class Lab {
         const f = readChart(c, s.t), y = f && whatNext(c, s.t, rule);
         if (!f || !y) continue;
         const tx = s.buys_1h + s.sells_1h;
-        rows.push({
+        const row = {
           set: s.set, mint: s.token_address, t: s.t, ...f,
           age: s.age_hours, liq: s.liquidity_usd, turnover: s.volume_24h_usd / s.liquidity_usd, tx, buyShare: s.buys_1h / tx,
           ticket: s.volume_24h_usd / 24 / tx, lp: s.lp_locked, top10: s.top10_pct, holders: s.holders, insider: s.insider_pct,
-          bundler: s.bundler_pct, fresh: s.fresh_wallet_pct, dev: s.dev_pct, r24: s.r24h, y,
-        });
+          bundler: s.bundler_pct, fresh: s.fresh_wallet_pct, dev: s.dev_pct, r24: s.r24h, ch1: s.c1, ch24: s.c24, y,
+        };
+        row.mkGood = cardScore(MARKET.good, row);
+        row.mkCrash = cardScore(MARKET.crash, row);
+        row.market = row.mkGood - row.mkCrash;
+        rows.push(row);
       }
       this.cached = { key: ruleKey, size: this.a.size, rows };
     }
@@ -136,7 +141,7 @@ export function quantiles(rows, name, k = 5) {
   return out;
 }
 
-const SKIP = new Set(['set', 'mint', 't', 'y', 'price', 'high', 'low', 'floor', 'vwap', 'r24']);
+const SKIP = new Set(['set', 'mint', 't', 'y', 'price', 'high', 'low', 'floor', 'vwap', 'r24', 'mkGood', 'mkCrash', 'market']);
 export const featureNames = (rows) => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !SKIP.has(k));
 
 // A filter like "age>24,ret1<0.1,liq>20000".
@@ -149,7 +154,7 @@ export function parseFilter(text) {
 
 // Each number is cut into steps and each step earns points: a small logistic model on those
 // steps, held close to zero so that weak evidence earns few points.
-export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 40 } = {}) {
+export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 40, offset = () => 0 } = {}) {
   const spec = names.map((name) => {
     const s = rows.map((r) => r[name]).filter(Number.isFinite).sort((a, b) => a - b);
     const cuts = [...new Set(Array.from({ length: k - 1 }, (_, i) => g5(s[Math.floor(((i + 1) * s.length) / k)])))].filter((c) => c > s[0]);
@@ -165,7 +170,7 @@ export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 40 } = {}
   let b = Math.log(p0 / (1 - p0));
   // One number at a time, each against what the others already explain, so that numbers
   // telling the same story share the points instead of each earning all of them.
-  const z = new Float64Array(X.length).fill(b);
+  const z = Float64Array.from(rows, (r) => b + offset(r)); // what the market points already say
   for (let it = 0; it < rounds; it++) {
     for (let j = 0; j < spec.length; j++) {
       const w = spec[j].w, grad = w.map((v) => l2 * v), hess = w.map(() => l2);
