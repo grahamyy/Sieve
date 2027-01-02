@@ -37,11 +37,12 @@ export class Lab {
   }
 
   status() {
-    return { done: this.coins.size, of: this.sample.length, gotNow: this.got, perMin: +(this.got / Math.max(1, (nowSec() - this.startedAt) / 60)).toFixed(1), errors: this.errors, lastError: this.lastError, mb: Math.round(process.memoryUsage().rss / 1e6) };
+    return { final: this.sample.filter((s) => setOf(s) === 2 && !this.coins.has(s.m)).length, done: this.coins.size, of: this.sample.length, gotNow: this.got, perMin: +(this.got / Math.max(1, (nowSec() - this.startedAt) / 60)).toFixed(1), errors: this.errors, lastError: this.lastError, mb: Math.round(process.memoryUsage().rss / 1e6) };
   }
 
   async collect(workers = 3) {
-    const todo = this.sample.filter((s) => !this.coins.has(s.m));
+    // The final test's coins first, whatever they turned out to do.
+    const todo = this.sample.filter((s) => !this.coins.has(s.m)).sort((a, b) => (setOf(b) === 2) - (setOf(a) === 2));
     const work = async () => {
       while (todo.length) {
         const s = todo.shift();
