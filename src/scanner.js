@@ -209,7 +209,9 @@ export class Scanner {
     // One card per coin for as long as its smart buys are on show.
     // An Alpha pick is counted once a day, the length of the test it is judged by.
     const repeatAfter = lane === 'smart' ? this.config.smart.windowMin * 60 : lane === 'alpha' ? 24 * 3600 : undefined;
-    if (this.store.addSignal(sig, nowSec(), repeatAfter) && !sig.quiet && lane !== 'alpha') await this.notify(sig); // Alpha shows on screen only
+    const told = lane === 'alpha' && this.store.data.signals.some((s) => s.mint === mint && !s.quiet && nowSec() - s.at < 24 * 3600);
+    // Alpha alerts for the best tenth only, and not for a coin another screen just told you about.
+    if (this.store.addSignal(sig, nowSec(), repeatAfter) && !sig.quiet && (lane !== 'alpha' || (sig.win?.pick && !told))) await this.notify(sig);
     return true;
   }
 
@@ -519,7 +521,7 @@ export class Scanner {
       await this.emit('retrace', got, {
         symbol: row.symbol,
         price: r.price,
-        extra: { volume24h: num(row.volume), highVolume, levels: { high: r.high, low: r.low, fib: r.levelPrice, floor: r.floor } },
+        extra: { volume24h: num(row.volume), highVolume, levels: { high: r.high, low: r.low, fib: r.levelPrice, floor: r.floor, scale: r.scale } },
         facts: { retrace: r.retrace, deepest: r.deepest, zoneAt: r.zoneAt, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume), sinceHigh: r.minutesSinceHigh, floorAge: r.floorAgeMin, smart },
         strength: retraceStrength(r, cfg, { smart, highVolume, lowerHigh }),
         why: [

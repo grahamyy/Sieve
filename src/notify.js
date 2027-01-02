@@ -1,7 +1,7 @@
 // Push alerts to your phone through ntfy and/or your own Telegram bot.
 import { usd } from './util.js';
 
-const LANES = { smart: 'Smart buy', retrace: '.786 retrace', fresh: 'New under 100k' };
+const LANES = { alpha: 'Winner pick', smart: 'Smart buy', retrace: '.786 retrace', fresh: 'New under 100k' };
 
 export function makeNotifier(env = process.env) {
   // Overridable only to this computer (used by the tests).
