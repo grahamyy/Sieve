@@ -29,7 +29,9 @@ export function tradeOf(tx, wallet, solUsd) {
 
 // Helius's free plan: 1 million credits a month and 10 requests a second. A transaction read costs
 // one credit, and listening two for every 0.1 MB. This stops for the day well before a month's worth.
-const DAY_CREDITS = 25_000, READ_GAP_MS = 250, CHATTY = 300; // a wallet trading 300+ times an hour is a bot nobody can follow
+const DAY_CREDITS = 25_000, READ_GAP_MS = 250, CHATTY = 60; // a wallet busy 60+ times an hour is a bot nobody can follow
+// Most of what mentions a wallet is dust and spam. Only what its log calls a trade is worth a credit to read.
+const TRADE = /Instruction: \w*(buy|sell|swap|route)/i;
 
 export class LiveWallets {
   constructor({ key, wallets, solUsd, onTrade, Socket = globalThis.WebSocket, fetcher = fetch, host = HOST }) {
@@ -84,6 +86,7 @@ export class LiveWallets {
           return;
         }
         this.seen.set(got.signature, 1); if (this.seen.size > 2000) this.seen.delete(this.seen.keys().next().value);
+        if (got.logs && !got.logs.some((l) => TRADE.test(l))) return;
         // One after the other, four a second at most.
         this.line = this.line.then(() => this.read(got.signature, wallet)).catch((e) => { this.error = e.message; }).then(() => sleep(READ_GAP_MS));
       };

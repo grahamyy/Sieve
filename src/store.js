@@ -6,9 +6,10 @@ import { RULE } from './winner.js';
 const CHECKPOINTS = { m15: 15 * 60, h1: 3600, h6: 6 * 3600, h24: 24 * 3600 };
 const REPEAT_AFTER = 6 * 3600;
 
-// Every pick judged by one exit rule (see winner.js). Picks made under an earlier rule are left out.
+// Every pick judged by one exit rule (see winner.js). Picks made under an earlier
+// rule, or not followed for all of their time, are left out.
 function settledOf(all) {
-  const over = all.filter((s) => s.result && s.plan?.hours === RULE.hours);
+  const over = all.filter((s) => s.result && s.plan?.hours === RULE.hours && s.resultAt - s.at < RULE.hours * 3600 * 1.25);
   const made = (s) => (s.resultAtClose ?? (s.result === 'stop' ? s.plan.stop : s.plan.target) / s.entry - 1) - RULE.cost;
   return { settled: over.length, hit: over.filter((s) => s.result === 'target').length, stopped: over.filter((s) => s.result === 'stop').length, net: over.length ? over.reduce((a, s) => a + made(s), 0) / over.length : null };
 }
