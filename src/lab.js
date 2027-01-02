@@ -15,7 +15,7 @@ export class Lab {
   constructor({ dir, api, sample, trades }) {
     Object.assign(this, { api, trades, dir });
     mkdirSync(dir, { recursive: true });
-    this.fileA = join(dir, 'past.jsonl');
+    this.fileA = join(dir, 'past2.jsonl'); // GMGN sends at most 100 candles, so before and after are asked for separately
     this.fileB = join(dir, 'smart.jsonl');
     const [head, ...rows] = readFileSync(sample, 'utf8').trim().split('\n').map((l) => l.trim().split(','));
     this.sample = rows.map((r) => Object.fromEntries(head.map((h, i) => [h, i ? (r[i] === '' ? undefined : Number(r[i])) : r[0]])));
@@ -26,7 +26,7 @@ export class Lab {
 
   status() { return { past: this.a.size, of: this.sample.length, empty: [...this.a.values()].filter((c) => c.length < 300).length, smart: this.b.size, errors: this.errors, lastError: this.lastError }; }
 
-  async collect(gapMs = 1500, smartCoins = 450) {
+  async collect(gapMs = 1150, smartCoins = 300) {
     const smart = this.smartTodo(smartCoins);
     const jobs = [];
     const past = this.sample.filter((s) => !this.a.has(`${s.token_address}:${s.t}`));
@@ -43,7 +43,9 @@ export class Lab {
   }
 
   async fetchPast(s) {
-    const c = pack(await this.api.candles(s.token_address, '15m', s.t - 48 * HOUR, s.t + 25 * HOUR, true));
+    const before = pack(await this.api.candles(s.token_address, '15m', s.t - 25 * HOUR, s.t - 1, true)).filter((k) => k[0] < s.t);
+    const after = pack(await this.api.candles(s.token_address, '15m', s.t, s.t + 24.5 * HOUR, true)).filter((k) => k[0] >= s.t);
+    const c = [...before, ...after];
     this.a.set(`${s.token_address}:${s.t}`, JSON.stringify(c));
     appendFileSync(this.fileA, `${JSON.stringify({ m: s.token_address, t: s.t, c })}\n`);
   }

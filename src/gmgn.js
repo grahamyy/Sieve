@@ -11,7 +11,7 @@ const CHAIN = 'sol';
 // refuses (a 5 and then a 1 half a second later), so besides the average rate no more than
 // `capacity` is spent inside any stretch of WINDOW_MS. (Its logs show a request refused when
 // it would use the last of the allowance, so two requests together stay just under it.)
-const WINDOW_MS = 1500;
+const WINDOW_MS = 1050;
 export class Limiter {
   constructor(rate = 4, capacity = 5) {
     Object.assign(this, { rate, capacity, tokens: capacity, last: Date.now(), blockedUntil: 0 });

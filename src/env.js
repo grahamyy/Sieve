@@ -23,7 +23,7 @@ export function makeApi() {
   if (process.env.GMGN_HOST && ['127.0.0.1', 'localhost'].includes(new URL(process.env.GMGN_HOST).hostname)) {
     host = process.env.GMGN_HOST;
   }
-  const rate = Number(process.env.GMGN_RATE) || 3; // under the free plan's 5 per second
+  const rate = Math.max(4, Number(process.env.GMGN_RATE) || 3); // raised while the backtest collects; // under the free plan's 5 per second
   return new Gmgn({ apiKey, host, limiter: new Limiter(rate, Math.max(5, rate)) });
 }
 
