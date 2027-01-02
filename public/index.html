@@ -142,8 +142,8 @@
 const TABS = { alpha: 'Alpha', best: 'Best', smart: 'Smart', retrace: '.786', fresh: 'New', check: 'Check', score: 'Results' };
 const NAMES = { alpha: 'Alpha', smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins' };
 const ABOUT = {
-  alpha: 'Busy coins ranked by how unlikely they are to collapse, scored on real past coins, then put through your safety limits. A high score means safer, not that it will rise.',
-  best: 'The strongest coins across all the scans right now. Best score first; a coin found by two scans moves up.',
+  alpha: 'Coins 3 hours to 3 days old whose chart and buyers look most like past winners, then put through your safety limits. Most picks still lose, so size for that.',
+  best: 'The strongest coins across all the scans right now. Winner picks first, then the best scores; a coin found by two scans moves up.',
   smart: 'Coins that smart wallets bought and still hold.',
   retrace: 'Coins that ran, pulled back into your fib zone on a normal or a log chart, and have stopped falling.',
   fresh: 'New coins under your market cap limit with real trading behind them.',
@@ -228,18 +228,20 @@ function chips(s) {
   ].filter(Boolean));
 }
 
-// What an Alpha card adds: the setup, what counted for and against, the tested exit rule,
-// and how coins that scored like this did in the test.
-function alphaPart(s) {
-  const a = s.alpha || {}, b = a.band, plan = s.plan, base = state.alphaTest?.base;
-  const cap = (p) => (s.supply > 0 ? usd(p * s.supply) : price(p));
+// What an Alpha card adds: what counted for and against, how picks like it did in the test,
+// and the exit rule they were tested with.
+const of100 = (x) => `${Math.round(x * 100)} of 100`;
+function planBox(s) {
+  const plan = s.plan, cap = (p) => (s.supply > 0 ? usd(p * s.supply) : price(p));
   const box = (label, value, cls) => el('div', '', el('span', '', label), el('b', cls || '', value));
+  return plan ? el('div', 'plan', box('Found at', cap(plan.entry)), box(`Target ${signed(plan.target / plan.entry - 1)}`, cap(plan.target), 'good'), box(`Stop ${signed(plan.stop / plan.entry - 1)}`, cap(plan.stop), 'bad')) : null;
+}
+function alphaPart(s) {
+  const a = s.alpha || {}, t = state.winnerTest;
   return [
-    a.setup ? el('div', 'setup', `Chart: ${a.setup.name}`) : null,
-    a.setup?.n >= 20 && base ? el('div', 'meta', `In testing ${pct(a.setup.hit)} of these gained 50% before losing 30%, against 27% of all coins.`) : a.setup ? el('div', 'meta', 'There is no test result for this setup yet.') : null,
+    s.win?.pick && t ? el('div', 'setup', `${of100(t.picks.hit)} past picks like this gained 50% before losing 30%. Any coin: ${of100(t.all.hit)}.`) : null,
     el('div', 'reasons', ...(a.pros || []).map((w) => el('div', 'pro', w)), ...(a.cons || []).map((w) => el('div', 'con', w))),
-    plan ? el('div', 'plan', box('Found at', cap(plan.entry)), box(`Target ${signed(plan.target / plan.entry - 1)}`, cap(plan.target), 'good'), box(`Stop ${signed(plan.stop / plan.entry - 1)}`, cap(plan.stop), 'bad')) : null,
-    b && base ? el('div', 'meta', `Past coins scoring ${b.name.toLowerCase()}: ${pct(b.crash)} halved within a day (${pct(base.crash)} of all coins), and ${pct(b.hit)} doubled first (${pct(base.hit)} of all).`) : null,
+    planBox(s),
   ].filter(Boolean);
 }
 
@@ -248,7 +250,7 @@ let showTest = false;
 const testToggle = el('button', 'wide', '');
 testToggle.onclick = () => { showTest = !showTest; render(); };
 function renderTest() {
-  const t = state?.alphaTest?.tested;
+  const t = state?.winnerTest;
   if (!t || tab !== 'alpha' || filtering) return $('tested').replaceChildren();
   testToggle.textContent = `${showTest ? '▾' : '▸'} How the score did in testing`;
   if (!showTest) return sync($('tested'), [testToggle]);
@@ -256,7 +258,7 @@ function renderTest() {
   const line = (name, b) => row([name, String(b.n), pct(b.hit), pct(b.crash), signed(b.net)]);
   $('tested').replaceChildren(testToggle, el('div', 'card',
     el('p', 'meta', t.about),
-    el('table', '', row(['Score', 'Coins', 'Doubled', 'Halved', 'Average'], 'th'), ...t.bands.map((b) => line(b.name, b)), line('All coins', t.base)),
+    el('table', '', row(['Score', 'Picks', '+50% first', 'Halved', 'Average'], 'th'), ...t.bands.map((b) => line(b.name, b)), line('Any coin', t.all)),
     ...t.notes.map((n) => el('p', 'meta', n))));
 }
 
@@ -285,6 +287,7 @@ function card(s, also = []) {
     s.exited ? el('span', 'tag sold', s.exitReason === 'cap' ? 'ABOVE YOUR MARKET CAP LIMIT' : 'SMART WALLETS SOLD') : null,
     brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
     crashed(s) ? el('span', 'tag sold', 'DOWN 60%+ SINCE ALERT') : null,
+    s.win?.pick && s.lane !== 'alpha' ? el('span', 'tag new', 'WINNER PICK') : null,
     s.result === 'target' ? el('span', 'tag new', 'HIT TARGET') : s.result === 'stop' ? el('span', 'tag sold', 'HIT STOP') : null,
     s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
   ].filter(Boolean);
@@ -482,7 +485,7 @@ const HINTS = {
   zoneLow: '0.786 means the price gave back 78.6% of its run. A coin counts if it is in the zone on a normal chart or on a log chart.',
   maxVolumeVsPeak: 'Last hour’s volume against the coin’s busiest hour.',
   minFloorAgeMin: 'How long since the coin last made a new low. Higher means it has stopped falling.',
-  minScore: 'Where a coin stands among the past coins the score was tested on. 80 means it scored above 80 in 100 of them. Higher has meant fewer collapses, not more winners.',
+  minScore: 'Where a coin stands among the past coins the score learned from. 90 means it beat 90 in 100 of them. Lower it to see more coins, with fewer winners among them.',
   minKols: 'Wallets GMGN labels as well-known traders or influencers.',
   maxSocialFlags: 'Such as a renamed or reused X account, or a copied logo.',
 };
@@ -622,7 +625,9 @@ function render() {
     const rows = [...byMint.values()].map((list) => {
       const top = list.reduce((a, x) => (x.score > a.score ? x : a));
       const lanes = [...new Set(list.map((x) => x.lane))];
-      return { top, lanes, rank: top.score + 10 * (lanes.length - 1) };
+      // The tested score leads: the best tenth on top, then the rest, with low scorers below them.
+      const win = list.map((x) => x.win?.place).find((p) => p !== undefined);
+      return { top, lanes, rank: top.score + 10 * (lanes.length - 1) + (win >= 90 ? 100 : win < 50 ? -40 : 0) };
     }).sort((a, b) => b.rank - a.rank).slice(0, 30);
     nodes = rows.map((r) => card(r.top, r.lanes));
   } else if (!$('list').hidden) {
@@ -663,15 +668,15 @@ function render() {
           row('Up after 1h', pct(l.upAt1h)), row('Typical change, 1h', pct(l.median1h)),
           row('Typical change, 6h', pct(l.median6h)), row('Seen at 2x or more', l.alerts ? pct(l.doubled) : '–'),
           row('Seen down 50% or more', l.alerts ? pct(l.halved) : '–'),
-          row('Doubled before halving', l.settled ? `${l.hit} of ${l.settled}` : '–'), row('Halved first', l.settled ? `${l.stopped} of ${l.settled}` : '–'), row('Average result', l.settled ? signed(l.net) : '–')),
+          row(`${signed(state.winnerTest.rule.target)} first`, l.settled ? `${l.hit} of ${l.settled}` : '–'), row(`−${pct(state.winnerTest.rule.stop)} first`, l.settled ? `${l.stopped} of ${l.settled}` : '–'), row('Average result', l.settled ? signed(l.net) : '–')),
         l.measured < 10 ? el('p', 'meta', 'Too few alerts measured to judge yet.') : null);
     }));
     const t = state.trials;
     $('trials').replaceChildren(...(t ? [el('div', 'sym', 'Running test'),
-      el('p', 'meta', `Every busy coin Sieve sees is written down, picked or not, and followed for a day. ${t.open} are being followed now.`),
-      el('table', '', el('tr', '', ...['', 'Coins', 'Doubled first', 'Halved', 'Average'].map((h) => el('th', '', h))),
+      el('p', 'meta', `Every busy coin Sieve sees is written down, picked or not, and followed for ${state.winnerTest.rule.hours} hours. ${t.open} are being followed now.`),
+      el('table', '', el('tr', '', ...['', 'Coins', '+50% first', 'Halved', 'Average'].map((h) => el('th', '', h))),
         ...[{ name: 'All busy coins', ...t.all }, ...t.signals].map((x) => el('tr', '', el('td', '', x.name), el('td', '', String(x.n)), ...(x.n >= 20 ? [pct(x.hit), pct(x.half), signed(x.net)] : ['–', '–', '–']).map((v) => el('td', '', v))))),
-      el('p', 'meta', 'Sold at double, at half, or after a day, less 4% in costs. A line needs 20 coins before it shows, and about 200 before it means much.')] : []));
+      el('p', 'meta', 'Sold at +50%, at −30%, or after 12 hours, less 4% in costs. A line needs 20 coins before it shows, and about 200 before it means much.')] : []));
     $('followed').replaceChildren(...(state.followed?.length ? [el('p', '', `${state.followed.length} wallets`), ...state.followed.map((w) => el('div', '', anchor(`${w.address.slice(0, 6)}…${w.address.slice(-4)}`, `https://gmgn.ai/sol/address/${encodeURIComponent(w.address)}`), ` · ${w.rl} coins · buyers after it did ${Math.round(w.lead * 100)} points better than usual`))] : ['None yet.']));
     const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.peak / b.entry - a.peak / a.entry).slice(0, 25);
     $('past').replaceChildren(...(past.length ? past.map((x) => el('div', 'rej',

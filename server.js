@@ -13,8 +13,8 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
-import { MODEL } from './src/alphamodel.js';
-import { alphaPlan } from './src/alpha.js';
+import { Winner, RULE, planFor } from './src/winner.js';
+import { TEST } from './src/winnertest.js';
 import { Study } from './src/study.js';
 import { Lab } from './src/lab.js';
 import { WalletBook } from './src/wallets.js';
@@ -53,15 +53,18 @@ const rules = mergeRules(CONFIG, upgradeRules(store.data.rules), {}).changed;
 const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
-// Picks made in the first minutes, before the exit rule was settled, follow the settled one.
-for (const s of store.data.signals) if (s.lane === 'alpha' && !s.result && s.entry > 0) s.plan = alphaPlan(s.entry);
+for (const s of store.data.signals) if (!s.plan && !s.result && s.entry > 0) s.plan = planFor(s.entry);
 const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
-    book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials.jsonl'), { target: MODEL.target, stop: MODEL.stop }) })
+    book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials12.jsonl'), RULE), winner: new Winner(join(dirname(store.file), 'winnermodel.json')) })
   : null;
 const lab = scanner ? new Lab({ dir: join(dirname(store.file), 'lab'), api: scanner.api, sample: root('./lab/coins.csv') }) : null;
 // What the running test compares. Each is a plain yes or no about a coin when it was written down.
 const SIGNALS = [
+  { name: 'Winner score 90 and up', has: (f) => f.win >= 90 },
+  { name: 'Winner score 50 to 89', has: (f) => f.win >= 50 && f.win < 90 },
+  { name: 'Winner score under 50', has: (f) => f.win < 50 },
+  { name: 'Old Alpha score 80 and up', has: (f) => f.was >= 80 },
   { name: 'A wallet worth following was in', has: (f) => f.proven >= 1 },
   { name: 'Two or more were in', has: (f) => f.proven >= 2 },
 ];
@@ -164,7 +167,7 @@ async function handle(req, res) {
       signals: listed(),
       filters: { fields: FIELDS, rules: valuesOf(live), changed: Object.keys(store.data.rules) },
       scoreboard: store.scoreboard(),
-      alphaTest: { base: MODEL.base, tested: { ...MODEL.tested, base: MODEL.base, bands: [...MODEL.bands].reverse() } },
+      winnerTest: { ...TEST, rule: RULE, ready: scanner.winner.ready },
       wallets: store.data.wallets,
       followed: scanner.followed(),
       live: scanner.live?.status(),
