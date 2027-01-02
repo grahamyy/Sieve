@@ -4,7 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
 import { CONFIG, EXAMPLE_WINNERS, PAGES } from './config.js';
-import { loadEnv, makeApi } from './src/env.js';
+import { loadEnv, makeApi, makeDex } from './src/env.js';
 import { Store } from './src/store.js';
 import { Scanner, REFRESH_GAP, CHART_FRAMES } from './src/scanner.js';
 import { makeNotifier } from './src/notify.js';
@@ -49,7 +49,7 @@ const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
+  ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
   : null;
 const lab = scanner && volume ? new Lab({ dir: join(volume, 'lab'), api: scanner.api, sample: root('./lab/sample.csv'), trades: () => scanner.trades.values() }) : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());

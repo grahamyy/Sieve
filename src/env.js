@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Gmgn, Limiter } from './gmgn.js';
+import { Dex } from './dex.js';
 
 export function loadEnv(file) {
   let raw = '';
@@ -24,4 +25,10 @@ export function makeApi() {
   }
   const rate = Number(process.env.GMGN_RATE) || 3; // under the free plan's 5 per second
   return new Gmgn({ apiKey, host, limiter: new Limiter(rate, Math.max(5, rate)) });
+}
+
+export function makeDex() {
+  // As above: only ever pointed elsewhere on this machine, by the tests.
+  const over = process.env.DEX_HOST;
+  return new Dex(over && ['127.0.0.1', 'localhost'].includes(new URL(over).hostname) ? { host: over, gapMs: 0 } : {});
 }

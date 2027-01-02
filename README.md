@@ -46,6 +46,7 @@ Let it run a few days, then read the Results tab. Loosen or tighten one setting 
 ## Limits
 
 - Built from GMGN's published client and docs; not yet run against the live API.
+- Prices of listed coins are followed through DEX Screener (free, 30 coins a request); finding and checking coins uses GMGN.
 - Smart money labels come from GMGN. "Learn wallets" adds your own.
 - GMGN's live smart-money feed only reaches back minutes. Sieve saves it in `trades.jsonl` and fills
   older buys from the holder lists of the 100 coins with the most smart wallets, so some can be missed.

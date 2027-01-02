@@ -1,4 +1,4 @@
-import { assess, obviousReject, noPoolYet } from './safety.js';
+import { assess, obviousReject } from './safety.js';
 import { PAGES } from '../config.js';
 import {
   smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
@@ -41,8 +41,8 @@ const marketCapOf = (info) => {
 };
 
 export class Scanner {
-  constructor({ api, store, config, notify = async () => {}, tradeLog, study }) {
-    Object.assign(this, { api, store, config, notify, tradeLog, study });
+  constructor({ api, dex, store, config, notify = async () => {}, tradeLog, study }) {
+    Object.assign(this, { api, dex, store, config, notify, tradeLog, study });
     this.trades = new Map();
     this.smartChecked = new Map();
     this.holdRead = new Map(); // coin -> when its smart-holder list was last read before a sold alert
@@ -479,34 +479,47 @@ export class Scanner {
     return { listed: rows.length, inspected, passed };
   }
 
+  // Follows the price of every coin on show. DEX Screener answers for 30 coins at a time,
+  // so this costs GMGN nothing, except for the few coins DEX Screener does not know.
   async sweepOutcomes() {
+    const open = this.store.open(nowSec()).filter((s) => !(s.quiet && s.exited));
+    const found = await this.follow(open);
+    return { followed: new Set(open.map((s) => s.mint)).size, found };
+  }
+
+  async follow(signals, unknownMax = 4) {
+    const quotes = await this.dex.quotes(signals.map((s) => s.mint));
     const now = nowSec();
-    const open = this.store.open(now).filter((s) => !(s.quiet && s.exited));
-    // Alerts from the last day are priced every time. Older and quietly listed coins
-    // take turns, to spare the request budget.
-    const recent = (s) => !s.quiet && now - s.at <= 25 * 3600;
-    const turns = open.filter((s) => !recent(s)).sort((a, b) => (a.priced ?? 0) - (b.priced ?? 0)).slice(0, 15);
-    const prices = new Map();
-    await this.forEachCoin([...open.filter(recent), ...turns], async (s) => {
-      if (!prices.has(s.mint)) prices.set(s.mint, await this.api.info(s.mint));
-      const info = prices.get(s.mint);
-      this.store.recordPrice(s, priceOf(info), nowSec());
-      // The same answer carries the pool size. A pool shrinks as the price falls (by about
-      // the square root of the price move), so only a fall well beyond that is flagged:
-      // someone took liquidity out. Measured from the alert, and never cleared by a re-check.
-      const is = first(num(info?.liquidity), num(info?.pool?.liquidity)), price = priceOf(info);
-      // Alerted before it had a pool (or by an older version): the first pool size seen is the baseline.
-      // While the coin has no pool there is nothing to measure: the first pool seen after it moves is the baseline.
-      if (!info || noPoolYet(info)) { if (!s.pooled) Object.assign(s, { liq0: undefined, liqPrice: undefined, drained: undefined }); return; }
-      s.pooled = true;
-      if (!(s.liq0 > 0) && is > 0 && price > 0) Object.assign(s, { liq0: is, liqPrice: price });
-      const was = s.liq0, from = s.liqPrice ?? s.entry;
-      const expected = was > 0 && price > 0 && from > 0 ? was * Math.sqrt(Math.min(1, price / from)) : was;
-      if (was > 0 && is !== undefined && is < expected * 0.6) {
-        s.drained = `Liquidity fell ${pct(1 - is / was)} since the alert (${usd(was)} to ${usd(is)})`;
-      }
-    });
-    this.store.save();
+    for (const s of signals) {
+      const q = quotes.get(s.mint);
+      if (q) this.measure(s, q, now);
+    }
+    const missing = signals.filter((s) => !quotes.has(s.mint)).sort((a, b) => (a.priced ?? 0) - (b.priced ?? 0));
+    const turn = [...new Set(missing.map((s) => s.mint))].slice(0, unknownMax);
+    try {
+      await this.forEachCoin(turn, async (mint) => {
+        const price = priceOf(await this.api.info(mint));
+        for (const s of missing) if (s.mint === mint) this.store.recordPrice(s, price, nowSec());
+      });
+    } finally { this.store.save(); }
+    return quotes.size;
+  }
+
+  // One new price for one card, and whether its pool has been emptied. A pool shrinks as the
+  // price falls (by about the square root of the move), so only a fall well beyond that is
+  // flagged. Both readings come from DEX Screener: GMGN counts pool size differently, so its
+  // figure at the alert is never compared with these.
+  measure(s, q, now) {
+    // With next to nothing left in the pool a price is not one you could sell at: it may
+    // count as a fall, never as a new high.
+    const price = q.liquidity !== undefined && q.liquidity < 500 && s.lastPrice > 0 ? Math.min(q.price, s.lastPrice) : q.price;
+    this.store.recordPrice(s, price, now);
+    if (q.liquidity === undefined) return; // still on its launchpad: no pool to measure yet
+    if (!(s.pool0?.usd > 0)) { if (q.liquidity > 0) s.pool0 = { usd: q.liquidity, price: q.price, at: now }; return; }
+    const expected = s.pool0.usd * Math.sqrt(Math.min(1, q.price / s.pool0.price));
+    if (q.liquidity < expected * 0.6) {
+      s.drained = `Liquidity fell ${pct(1 - q.liquidity / s.pool0.usd)} since the alert (${usd(s.pool0.usd)} to ${usd(q.liquidity)})`;
+    }
   }
 
   // Candles for the on-screen chart as [time, open, high, low, close, usd volume].
@@ -605,11 +618,8 @@ export class Scanner {
 
   // Latest prices for the coins already listed on one page.
   async reprice(lane) {
-    const shown = this.store.open(nowSec()).filter((s) => s.lane === lane).slice(0, 20);
-    await this.forEachCoin(shown, async (s) => {
-      this.store.recordPrice(s, priceOf(await this.api.info(s.mint)), nowSec());
-    });
-    this.store.save();
+    const shown = this.store.open(nowSec()).filter((s) => s.lane === lane);
+    await this.follow(shown, 2);
   }
 
   // The refresh button: this page only. Returns null when it was scanned moments ago.

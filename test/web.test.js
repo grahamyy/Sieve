@@ -69,7 +69,7 @@ test('a short password is refused', async () => {
 });
 
 test('a hosted copy with no password only shows the locked setup page', async (t) => {
-  const app = await start({ RAILWAY_PROJECT_ID: 'x', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1' });
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1' });
   t.after(app.stop);
   const seen = await visit(app.url);
   assert.equal(seen.status, 200);
@@ -81,7 +81,7 @@ test('a hosted copy with no password only shows the locked setup page', async (t
 });
 
 test('a hosted copy gets a private alert topic from the API key', async (t) => {
-  const app = await start({ RAILWAY_PROJECT_ID: 'x', APP_PASSWORD: 'correct horse battery', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', APP_PASSWORD: 'correct horse battery', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
   t.after(app.stop);
   const cookie = (await login(app.url, 'correct horse battery')).headers.get('set-cookie').split(';')[0];
   const state = await (await fetch(`${app.url}/api/state`, { headers: { cookie } })).json();
@@ -89,7 +89,7 @@ test('a hosted copy gets a private alert topic from the API key', async (t) => {
 });
 
 test('opting in to no password opens the page but protects the topic and settings', async (t) => {
-  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
   t.after(app.stop);
   const home = await visit(app.url);
   assert.equal(home.status, 200);
@@ -120,7 +120,7 @@ test('test alert reaches ntfy', async (t) => {
   await new Promise((r) => ntfy.listen(0, '127.0.0.1', r));
   t.after(() => ntfy.close());
   const app = await start({
-    GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_TOPIC: 'sieve-test',
+    GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1', NTFY_TOPIC: 'sieve-test',
     NTFY_HOST: `http://127.0.0.1:${ntfy.address().port}`,
   });
   t.after(app.stop);
@@ -131,7 +131,7 @@ test('test alert reaches ntfy', async (t) => {
 });
 
 test('filters save without a code, are validated, and only accept JSON', async (t) => {
-  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1' });
   t.after(app.stop);
   const rules = (body) => visit(app.url, '/api/rules', JSON.stringify(body));
   const state = async () => JSON.parse((await visit(app.url, '/api/state')).text);
@@ -160,7 +160,7 @@ test('smart buys list only coins inside the window that wallets still hold, comp
   const now = Math.floor(Date.now() / 1000);
   const smart = (symbol, hoursAgo, extra = {}) => ({ lane: 'smart', mint: symbol, symbol, at: now, lastSeen: now, lastBuy: now - hoursAgo * 3600, facts: {}, why: [], ...extra });
   writeFileSync(file, JSON.stringify({ signals: [smart('OLDER', 30), smart('NEW', 1), smart('GONE', 40), smart('SOLD', 2, { exited: true })], wallets: [{ address: 'x' }], rules: {} }));
-  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1', STATE_FILE: file });
+  const app = await start({ RAILWAY_PROJECT_ID: 'x', OPEN_ACCESS: 'true', GMGN_API_KEY: 'test', GMGN_HOST: 'http://127.0.0.1:1', DEX_HOST: 'http://127.0.0.1:1', NTFY_HOST: 'http://127.0.0.1:1', STATE_FILE: file });
   t.after(() => { app.stop(); rmSync(file, { force: true }); });
   const plain = JSON.parse((await visit(app.url, '/api/state')).text);
   assert.deepEqual(plain.signals.map((s) => s.symbol), ['NEW', 'OLDER']);

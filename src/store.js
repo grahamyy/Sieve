@@ -30,7 +30,7 @@ export class Store {
       // Or its wallets sold, you were told, and now smart money is back in: that is news again.
       const back = Boolean(old.exited) && old.exitReason === 'sold' && sig.quiet === false;
       const first = (old.quiet && sig.quiet === false) || back;
-      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {}, liq0: sig.facts?.liquidity, liqPrice: sig.price, drained: undefined });
+      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {}, pool0: undefined, drained: undefined });
       if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false, exitReason: undefined });
       delete old.turnedBad; // it has just passed again
       if (sig.volume24h !== undefined) {
@@ -41,7 +41,7 @@ export class Store {
       this.save();
       return first;
     }
-    this.data.signals.unshift({ ...sig, liq0: sig.facts?.liquidity, liqPrice: sig.price, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
+    this.data.signals.unshift({ ...sig, at: now, lastSeen: now, entry: sig.price, lastPrice: sig.price, peak: sig.price, trough: sig.price, after: {} });
     this.data.signals.length = Math.min(this.data.signals.length, 2000);
     this.save();
     return true;

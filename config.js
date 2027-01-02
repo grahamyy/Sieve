@@ -69,7 +69,7 @@ export const CONFIG = {
     retrace: 180,
     wallets: 120,
     backfill: 900,
-    outcomes: 120,
+    outcomes: 60,
   },
 };
 
