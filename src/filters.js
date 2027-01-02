@@ -48,8 +48,8 @@ export const FIELDS = [
   field('retrace', 'maxVolumeVsPeak', 'Volume now vs its peak, at most', 'pct', 0.01, 1, 'volumeVsPeak', 'max'),
   field('retrace', 'minMarketCap', 'Market cap at least', 'usd', 0, 1_000_000_000, 'marketCap', 'min'),
   field('retrace', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 1_000_000_000, 'marketCap', 'max'),
-  field('retrace', 'minSinceHighMin', 'High is at least this old', 'min', 0, 2880, 'sinceHigh', 'min'),
-  field('retrace', 'maxSinceHighHours', 'High is at most this old', 'hours', 1, 48),
+  field('retrace', 'minSinceHighMin', 'High is at least this old', 'min', 0, 5760, 'sinceHigh', 'min'),
+  field('retrace', 'maxSinceHighHours', 'High is at most this old', 'hours', 1, 96),
   field('retrace', 'minFloorAgeMin', 'Low has held for at least', 'min', 0, 720, 'floorAge', 'min'),
   ...SOCIAL('retrace'),
 

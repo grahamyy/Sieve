@@ -32,7 +32,7 @@ export const CONFIG = {
   },
   retrace: {
     level: 0.786,
-    zoneLow: 0.74,              // signal when the retrace is inside this zone
+    zoneLow: 0.68,              // signal when the retrace is inside this zone, on a normal or a log chart
     zoneHigh: 0.84,
     minPumpMultiple: 2,         // high must be at least 2x the low before it
     minVolume24h: 5_000,        // below this a coin is ignored
@@ -42,10 +42,10 @@ export const CONFIG = {
     maxVolumeVsPeak: 0.35,      // last hour's volume vs. the busiest hour
     minMarketCap: 30_000,
     maxMarketCap: 5_000_000,
-    lookbackHours: 48,
+    lookbackHours: 100,          // hourly candles for the days before the last 25 hours
     resolution: '15m',
     minSinceHighMin: 60,        // the high must be at least this old
-    maxSinceHighHours: 40,      // and no older than this
+    maxSinceHighHours: 72,      // and no older than this
     minFloorAgeMin: 30,         // the low since the high must have held this long (it has stopped falling)
     minKols: 0,
     maxSocialFlags: 10,

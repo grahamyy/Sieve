@@ -166,6 +166,26 @@ export function smartStrength(s, still, now) {
 
 // ---- 2. Cooled off to the 0.786 retracement ----
 
+// GMGN sends at most 100 candles a request: 25 hours of 15-minute ones. Hourly candles fill in
+// the days before that, so a high from two days ago is still seen.
+export function joinCandles(hourly, recent) {
+  const start = Math.min(...recent.map((k) => toSec(num(k.time))).filter(Boolean));
+  // The hourly candle that overlaps the first recent ones is left out rather than counted twice.
+  return [...hourly.filter((k) => toSec(num(k.time)) + 3600 <= start), ...recent];
+}
+
+// Where the run into the high began: the lowest price since the coin last stood at 2.5 times
+// that price. An earlier run, or the launch itself, is not counted as part of this one.
+const TURN = 2.5;
+export function legStart(c, iHigh) {
+  let at = iHigh;
+  for (let i = iHigh; i >= 0; i--) {
+    if (c[i].low < c[at].low) at = i;
+    else if (i < at && c[i].high >= c[at].low * TURN) break;
+  }
+  return at;
+}
+
 // `now` decides which candle is still open (its volume is not final). Left out, every
 // candle counts as closed, which is what replaying history needs.
 export function analyzeRetrace(candles, cfg, now) {
@@ -178,20 +198,19 @@ export function analyzeRetrace(candles, cfg, now) {
   let iHigh = 0;
   c.forEach((k, i) => { if (k.high > c[iHigh].high) iHigh = i; });
   const high = c[iHigh].high;
-  const low = Math.min(...c.slice(0, iHigh + 1).map((k) => k.low)); // swing low before the high
+  const iLow = legStart(c, iHigh);
+  const low = c[iLow].low; // where this run began
   if (!(high > low)) return null;
 
   const last = c[c.length - 1];
   const price = last.close;
   const ref = now ?? last.t; // "now" for every age below
-  const at = (p) => (high - p) / (high - low);
-  const retrace = at(price);
   // The low since the high, and how long it has held: a coin still making new lows has
   // not finished falling.
-  let iFloor = iHigh;
-  for (let i = iHigh; i < c.length; i++) if (c[i].low < c[iFloor].low) iFloor = i;
+  // The high's own candle does not count: its low is usually from before the high.
+  let iFloor = Math.min(iHigh + 1, c.length - 1);
+  for (let i = iFloor; i < c.length; i++) if (c[i].low < c[iFloor].low) iFloor = i;
   const floor = c[iFloor].low;
-  const deepest = at(floor);
   const floorAgeMin = Math.round((ref - c[iFloor].t) / 60);
 
   // Volume by the clock, not by candle count: GMGN leaves out candles with no trades.
@@ -215,20 +234,33 @@ export function analyzeRetrace(candles, cfg, now) {
   // A real run spends time up there. One wick to the high with no closes near it is not
   // a run. Only closes of this run count, not an earlier one before the swing low.
   const half = high - 0.5 * (high - low);
-  let iLow = 0;
-  for (let i = 0; i <= iHigh; i++) if (c[i].low <= c[iLow].low) iLow = i;
-  const sustained = c.slice(iLow).filter((k) => k.close >= half).length >= 3;
+  const sustained = c.slice(iLow).filter((k) => k.close >= half).length >= (bar < 3600 && c[iHigh].t < last.t - 25 * 3600 ? 1 : 3);
   const recent = c.filter((k) => k.t > ref - 3600), before = c.filter((k) => k.t > ref - 7200 && k.t <= ref - 3600);
   const higherLow = recent.length && before.length ? Math.min(...recent.map((k) => k.low)) > Math.min(...before.map((k) => k.low)) : false;
 
-  // In the zone now, without having fallen far through it first (a coin that dropped
-  // below where its run began and bounced is a broken chart, not a pullback).
-  const inZone = retrace >= cfg.zoneLow && retrace <= cfg.zoneHigh && deepest <= cfg.zoneHigh + 0.06;
-  // Dipped into the zone and is now lifting out of it.
-  const reclaim = retrace < cfg.zoneLow && retrace >= cfg.zoneLow - 0.12
-    && deepest >= cfg.zoneLow && deepest <= cfg.zoneHigh + 0.06;
+  // The same pullback has two fib numbers: one on a normal chart, one on a log chart. Traders
+  // use both, so a coin counts if either is in your zone.
+  const scales = {
+    straight: { at: (p) => (high - p) / (high - low), price: (x) => high - x * (high - low) },
+    log: { at: (p) => Math.log(high / p) / Math.log(high / low), price: (x) => high * (low / high) ** x },
+  };
+  const read = ([scale, s]) => {
+    const retrace = s.at(price), deepest = s.at(floor);
+    // In the zone now, without having fallen far through it first (a coin that dropped
+    // below where its run began and bounced is a broken chart, not a pullback).
+    const inZone = retrace >= cfg.zoneLow && retrace <= cfg.zoneHigh && deepest <= cfg.zoneHigh + 0.06;
+    // Dipped into the zone and is now lifting out of it.
+    const reclaim = retrace < cfg.zoneLow && retrace >= cfg.zoneLow - 0.12
+      && deepest >= cfg.zoneLow && deepest <= cfg.zoneHigh + 0.06;
+    return { scale, retrace, deepest, inZone, reclaim, levelPrice: s.price(cfg.level) };
+  };
+  const reads = Object.entries(scales).map(read);
+  const off = (r) => Math.abs((r.reclaim ? r.deepest : r.retrace) - cfg.level);
+  const hit = reads.filter((r) => r.inZone || r.reclaim).sort((a, b) => off(a) - off(b))[0];
+  const { scale, retrace, deepest, inZone, reclaim, levelPrice } = hit ?? reads[0];
+
   const settled = floorAgeMin >= (cfg.minFloorAgeMin ?? 0);
-  const ok = (inZone || reclaim)
+  const ok = Boolean(hit)
     && multiple >= cfg.minPumpMultiple
     && sustained
     && trading
@@ -239,10 +271,10 @@ export function analyzeRetrace(candles, cfg, now) {
 
   return {
     price, high, low, retrace, deepest, floor, floorAgeMin, multiple, volumeVsPeak, volTrend, lastHour, minutesSinceHigh,
-    sustained, higherLow, reclaim, inZone, trading,
+    sustained, higherLow, reclaim, inZone, trading, scale,
     // Where it sits in your zone: the price now, or for a coin lifting out, its dip.
     zoneAt: reclaim ? Math.min(deepest, cfg.zoneHigh) : retrace,
-    levelPrice: high - cfg.level * (high - low),
+    levelPrice,
     ok,
   };
 }
