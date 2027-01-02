@@ -125,8 +125,10 @@ export class Lab {
     const aim = q.get('aim') || 'net', target = aim === 'good' ? (r) => r.y.good : aim === 'up' ? (r) => Math.log1p(Math.min(r.y.up, 9)) : aim === 'hold' ? (r) => Math.max(-1, Math.min(3, r.y.fEnd)) : (r) => r.y.net;
     const model = await grow(train, use, target, { trees: +(q.get('trees') || 120), depth: +(q.get('depth') || 3), l2: +(q.get('l2') || 20), minCoins: +(q.get('min') || 40), seed: +(q.get('seed') || 11), pause: () => sleep(1) });
     delete model.fitted;
+    for (let b = 1; b < +(q.get('bag') || 1); b++) { const m = await grow(train, use, target, { trees: +(q.get('trees') || 120), depth: +(q.get('depth') || 3), l2: +(q.get('l2') || 20), minCoins: +(q.get('min') || 40), seed: 11 + b * 101, pause: () => sleep(1) }); model.trees.push(...m.trees); model.base += m.base; }
+    if (+q.get('bag') > 1) { const n = +q.get('bag'); model.base /= n; for (const t of model.trees) for (const k of t) if (k && k.length === 1) k[0] = Math.round((k[0] / n) * 1e6) / 1e6; }
     for (const r of [...train, ...held]) r.p = guess(model, r);
-    const cut = (share) => { const s = train.map((r) => r.p).sort((a, b) => b - a); return s[Math.floor(s.length * share)]; };
+    const ranked = train.map((r) => r.p).sort((a, b) => b - a), cut = (share) => ranked[Math.floor(ranked.length * share)];
     const top = (list) => Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, ((l) => ({ ...stat(l), sure: spread(l), sureHit: spread(l, (r) => r.y.good) }))(firstOnly(list.filter((r) => r.p >= cut(x))))]).concat([['all', stat(firstOnly(list))]]));
     if (q.get('keep')) { this.models ??= {}; this.models[q.get('keep')] = { model, cuts: Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, cut(x)])), use }; }
     return { trained: train.length, coins: new Set(train.map((r) => r.mint)).size, tested: held.length, testCoins: new Set(held.map((r) => r.mint)).size,
