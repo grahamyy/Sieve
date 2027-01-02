@@ -1,6 +1,7 @@
 // Questions asked of the collected coins. Every hour of every coin becomes a row: what could be
 // seen then, and what came next. Wallets are judged only on coins that were over by then.
 import { readChart } from './chartread.js';
+import { buyerFacts, cap } from './wallets.js';
 
 const HOUR = 3600, BAR = 900;
 const r3 = (x) => (Number.isFinite(x) ? Math.round(x * 1000) / 1000 : null);
@@ -130,58 +131,38 @@ export function records(all, cut, { minHeldH = 0, copyable = true } = {}) {
   return by;
 }
 
-const cap = (x, hi = 3) => Math.max(-1, Math.min(hi, x));
 // Walk forward: when a wallet buys, its record holds only coins that were already over. Two
 // scores: what it made itself (own), and what a buyer 15 minutes behind it made (lead).
 export function walk(all, charts, { k = 5, rule } = {}) {
   const evs = all.filter((x) => charts.has(x.mint)).sort((a, b) => a.start - b.start);
   for (const x of evs) x.y = outcome(charts.get(x.mint), x.start + 900, rule);
   const due = evs.filter((x) => x.y).flatMap((x) => [[x.over, x, 0], [x.start + 24 * HOUR + 900, x, 1]]).sort((a, b) => a[0] - b[0]);
+  // A wallet that only buys week-old coins looks good because those rarely crash within a day. So
+  // each result is measured against the average buy in coins of the same age.
+  const AGES = [0.33, 0.67, 1, 2, 6, 24, 72], ageOf = (x) => AGES.filter((h) => x.late >= h).length;
+  const norm = AGES.concat(0).map(() => ({ n: 20, net: -5, good: 2, own: 0, on: 20 }));
   const rec = new Map();
-  let p = 0, so = 0, no = 0, sl = 0, nl = 0;
-  const of = (a) => { let r = rec.get(a); if (!r) rec.set(a, r = { n: 0, own: 0, win: 0, big: 0, nl: 0, lead: 0, hit: 0, usd: 0 }); return r; };
+  let p = 0;
+  const of = (a) => { let r = rec.get(a); if (!r) rec.set(a, r = { n: 0, own: 0, win: 0, nl: 0, lead: 0, hit: 0, raw: 0, usd: 0 }); return r; };
   for (const x of evs) {
     for (; p < due.length && due[p][0] <= x.start; p++) {
-      const [, e, kind] = due[p], r = of(e.a);
-      if (kind) { r.nl++; r.lead += cap(e.y.net); r.hit += e.y.good; sl += cap(e.y.net); nl++; } else { r.n++; r.own += cap(e.roi); r.win += e.roi > 0 ? 1 : 0; r.big += e.roi >= 1 ? 1 : 0; r.usd += Math.max(-1e5, Math.min(1e5, e.profit)); so += cap(e.roi); no++; }
+      const [, e, kind] = due[p], r = of(e.a), b = norm[ageOf(e)];
+      if (kind) { const net = cap(e.y.net); r.nl++; r.raw += net; r.lead += net - b.net / b.n; r.hit += e.y.good - b.good / b.n; b.n++; b.net += net; b.good += e.y.good; } else { const own = cap(e.roi); r.n++; r.own += own - b.own / b.on; r.win += e.roi > 0 ? 1 : 0; r.usd += Math.max(-1e5, Math.min(1e5, e.profit)); b.own += own; b.on++; }
     }
-    const r = rec.get(x.a), mo = no ? so / no : 0, ml = nl ? sl / nl : 0;
+    const r = rec.get(x.a), b = norm[ageOf(x)];
     x.rn = r?.n ?? 0; x.rl = r?.nl ?? 0;
-    x.own = ((r?.own ?? 0) + k * mo) / (x.rn + k) - mo;
-    x.lead = ((r?.lead ?? 0) + k * ml) / (x.rl + k) - ml;
-    x.rwin = r?.n ? r.win / r.n : undefined; x.rbig = r?.n ? r.big / r.n : undefined; x.rhit = r?.nl ? r.hit / r.nl : undefined; x.rusd = r?.usd ?? 0;
+    x.own = (r?.own ?? 0) / (x.rn + k); x.lead = (r?.lead ?? 0) / (x.rl + k); x.hitx = (r?.hit ?? 0) / (x.rl + k);
+    x.rwin = r?.n ? r.win / r.n : undefined; x.raw = r?.nl ? r.raw / r.nl : undefined; x.rusd = r?.usd ?? 0;
+    x.par = b.net / b.n; // what buys in coins this old usually make
   }
   return { evs, rec };
 }
 
 // What the wallets in a coin looked like at each hour, from buys made by then.
-export function addWallets(rows, evs, { good = (x) => x.rl >= 3 && x.lead > 0.08 && !x.bad } = {}) {
+export function addWallets(rows, evs) {
   const by = new Map();
   for (const x of evs) { if (!by.has(x.mint)) by.set(x.mint, []); by.get(x.mint).push(x); }
-  for (const r of rows) {
-    const inn = (by.get(r.mint) ?? []).filter((x) => x.start <= r.t - 60);
-    if (!inn.length) continue;
-    const since = (h) => inn.filter((x) => x.start > r.t - h * HOUR), holds = (x) => !x.end || x.end > r.t;
-    const g = inn.filter(good), known = inn.filter((x) => x.rn >= 2), w4 = since(4), k4 = w4.filter((x) => x.rn >= 2);
-    r.seenW = inn.length; r.new4 = w4.length;
-    r.goodIn = g.length; r.goodHold = g.filter(holds).length; r.good4 = w4.filter(good).length; r.good1 = since(1).filter(good).length;
-    r.goodShare = known.length >= 5 ? g.length / known.length : undefined;
-    const led = inn.filter((x) => x.rl >= 2 && !x.bad), led4 = led.filter((x) => x.start > r.t - 4 * HOUR);
-    r.good4Share = k4.length >= 3 ? k4.filter(good).length / k4.length : undefined;
-    r.leadBest = led.length >= 5 ? led.map((x) => x.lead).sort((a, b) => b - a)[2] : undefined;
-    r.leadHold = led.filter(holds).length >= 3 ? mean(led.filter(holds).map((x) => x.lead)) : undefined;
-    r.led4 = led4.length >= 2 ? mean(led4.map((x) => x.lead)) : undefined;
-    r.own4 = k4.length >= 3 ? mean(k4.map((x) => x.own)) : undefined; r.lead4 = k4.length >= 3 ? mean(k4.map((x) => x.lead)) : undefined;
-    r.ownAll = known.length >= 5 ? mean(known.map((x) => x.own)) : undefined; r.leadAll = known.length >= 5 ? mean(known.map((x) => x.lead)) : undefined;
-    r.ownHold = known.filter(holds).length >= 3 ? mean(known.filter(holds).map((x) => x.own)) : undefined;
-    r.knownShare = known.length / inn.length;
-    r.stay = inn.filter(holds).length / inn.length;
-    r.badShare = mean(inn.map((x) => x.bad)); r.badHold = inn.filter((x) => x.bad && holds(x)).length;
-    r.newborn = mean(inn.map((x) => (x.born ? 1 : 0)));
-    const f = new Map(); for (const x of inn) if (x.funder) f.set(x.funder, (f.get(x.funder) || 0) + 1);
-    r.sameFunder = Math.max(0, ...f.values()) / inn.length;
-    r.smartTag = inn.filter((x) => x.smart && holds(x)).length; r.kolTag = inn.filter((x) => x.kol && holds(x)).length;
-  }
+  for (const r of rows) Object.assign(r, buyerFacts(by.get(r.mint) ?? [], r.t));
   return rows;
 }
 

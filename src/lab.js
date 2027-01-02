@@ -11,10 +11,7 @@ import { CONFIG } from '../config.js';
 import { num, toSec, nowSec, sleep } from './util.js';
 import { hourRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf } from './labfit.js';
 
-// Shares and averages only. Counts would leak: the list holds a coin's biggest 100 buyers of all time, so
-// few of them in yet means more big buyers were still to come.
 const WALLET_NAMES = ['goodShare', 'good4Share', 'own4', 'lead4', 'led4', 'ownAll', 'leadAll', 'leadHold', 'ownHold', 'stay', 'badShare'];
-const LEAKS = ['seenW', 'new4', 'goodIn', 'goodHold', 'good4', 'good1', 'knownShare', 'badHold', 'newborn', 'sameFunder', 'smartTag', 'kolTag', 'leadBest'];
 const HOUR = 3600, SPAN = 100 * HOUR;
 const g5 = (x) => Number(x.toPrecision(5));
 const g4 = (x) => (Number.isFinite(x) ? Number(x.toPrecision(4)) : null);
@@ -127,7 +124,7 @@ export class Lab {
     const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t, rule) });
     const train = rows.filter((r) => on.includes(r.set) && keep(r)).map(mark).filter((r) => r.y), held = rows.filter((r) => test.includes(r.set) && keep(r)).map(mark).filter((r) => r.y);
     const drop = (q.get('drop') || '').split(','), only = q.get('only')?.split(',');
-    const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !LEAKS.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
+    const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
     const aim = q.get('aim') || 'net', target = aim === 'good' ? (r) => r.y.good : aim === 'up' ? (r) => Math.log1p(Math.min(r.y.up, 9)) : aim === 'hold' ? (r) => Math.max(-1, Math.min(3, r.y.fEnd)) : (r) => r.y.net;
     const model = await grow(train, use, target, { trees: +(q.get('trees') || 120), depth: +(q.get('depth') || 3), l2: +(q.get('l2') || 20), minCoins: +(q.get('min') || 40), seed: +(q.get('seed') || 11), pause: () => sleep(1) });
     delete model.fitted;
