@@ -76,7 +76,7 @@ export const CONFIG = {
     smart: 30,
     fresh: 90,
     retrace: 900,
-    alpha: 1200,
+    alpha: 600,
     wallets: 900,
     backfill: 7200,
     outcomes: 60,
