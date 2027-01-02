@@ -120,8 +120,14 @@
       <button id="copyTopic" hidden>Copy topic</button>
       <button class="primary" id="testAlert">Send test alert</button>
     </div>
+    <div id="trials" class="card"></div>
     <div id="board"></div>
     <div class="card"><div class="sym">Best alerts of the last day</div><div id="past" class="meta"></div></div>
+    <div class="card">
+      <div class="sym">Wallets Sieve follows</div>
+      <p class="meta">Picked by what happened to coins after they bought, over coins that are finished. Their own profit said nothing in testing.</p>
+      <div id="followed" class="meta"></div>
+    </div>
     <div class="card">
       <div class="sym">Your smart wallets</div>
       <p class="meta" id="learnHelp">Paste winning coins, one per line. Wallets that profited on two or more get watched.</p>
@@ -139,7 +145,7 @@ const ABOUT = {
   alpha: 'Busy coins ranked by how unlikely they are to collapse, scored on real past coins, then put through your safety limits. A high score means safer, not that it will rise.',
   best: 'The strongest coins across all the scans right now. Best score first; a coin found by two scans moves up.',
   smart: 'Coins that smart wallets bought and still hold.',
-  retrace: 'High-volume coins that pulled back to the .786 level and have stopped falling.',
+  retrace: 'Coins that ran, pulled back into your fib zone on a normal or a log chart, and have stopped falling.',
   fresh: 'New coins under your market cap limit with real trading behind them.',
 };
 const $ = (id) => document.getElementById(id);
@@ -299,8 +305,8 @@ function card(s, also = []) {
   c.extra.replaceChildren(...(so ? [so] : []));
   c.chart.set(s.supply, [
     s.levels?.fib > 0 ? ['.786', s.levels.fib, 'var(--warn)'] : null,
-    s.plan ? ['target', s.plan.target, 'var(--good)'] : null,
-    s.plan ? ['stop', s.plan.stop, 'var(--bad)'] : null,
+    s.plan && s.lane === 'alpha' ? ['target', s.plan.target, 'var(--good)'] : null,
+    s.plan && s.lane === 'alpha' ? ['stop', s.plan.stop, 'var(--bad)'] : null,
     s.entry > 0 ? [s.quiet ? 'listed' : 'alert', s.entry, 'var(--mute)'] : null,
   ].filter(Boolean));
   return c.root;
@@ -473,7 +479,7 @@ const HINTS = {
   maxFreshRate: 'Share of holders using brand-new wallets.',
   maxSniperHold: 'Supply still held by bots that bought at launch.',
   maxRugRatio: 'GMGN’s own rug risk score for the coin.',
-  zoneLow: '0.786 means the price gave back 78.6% of its run.',
+  zoneLow: '0.786 means the price gave back 78.6% of its run. A coin counts if it is in the zone on a normal chart or on a log chart.',
   maxVolumeVsPeak: 'Last hour’s volume against the coin’s busiest hour.',
   minFloorAgeMin: 'How long since the coin last made a new low. Higher means it has stopped falling.',
   minScore: 'Where a coin stands among the past coins the score was tested on. 80 means it scored above 80 in 100 of them. Higher has meant fewer collapses, not more winners.',
@@ -657,9 +663,16 @@ function render() {
           row('Up after 1h', pct(l.upAt1h)), row('Typical change, 1h', pct(l.median1h)),
           row('Typical change, 6h', pct(l.median6h)), row('Seen at 2x or more', l.alerts ? pct(l.doubled) : '–'),
           row('Seen down 50% or more', l.alerts ? pct(l.halved) : '–'),
-          ...(l.lane === 'alpha' ? [row('Doubled before halving', l.settled ? `${l.hit} of ${l.settled}` : '–'), row('Halved first', l.settled ? `${l.stopped} of ${l.settled}` : '–')] : [])),
+          row('Doubled before halving', l.settled ? `${l.hit} of ${l.settled}` : '–'), row('Halved first', l.settled ? `${l.stopped} of ${l.settled}` : '–'), row('Average result', l.settled ? signed(l.net) : '–')),
         l.measured < 10 ? el('p', 'meta', 'Too few alerts measured to judge yet.') : null);
     }));
+    const t = state.trials;
+    $('trials').replaceChildren(...(t ? [el('div', 'sym', 'Running test'),
+      el('p', 'meta', `Every busy coin Sieve sees is written down, picked or not, and followed for a day. ${t.open} are being followed now.`),
+      el('table', '', el('tr', '', ...['', 'Coins', 'Doubled first', 'Halved', 'Average'].map((h) => el('th', '', h))),
+        ...[{ name: 'All busy coins', ...t.all }, ...t.signals].map((x) => el('tr', '', el('td', '', x.name), el('td', '', String(x.n)), ...(x.n >= 20 ? [pct(x.hit), pct(x.half), signed(x.net)] : ['–', '–', '–']).map((v) => el('td', '', v))))),
+      el('p', 'meta', 'Sold at double, at half, or after a day, less 4% in costs. A line needs 20 coins before it shows, and about 200 before it means much.')] : []));
+    $('followed').replaceChildren(...(state.followed?.length ? [el('p', '', `${state.followed.length} wallets`), ...state.followed.map((w) => el('div', '', anchor(`${w.address.slice(0, 6)}…${w.address.slice(-4)}`, `https://gmgn.ai/sol/address/${encodeURIComponent(w.address)}`), ` · ${w.rl} coins · buyers after it did ${Math.round(w.lead * 100)} points better than usual`))] : ['None yet.']));
     const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.peak / b.entry - a.peak / a.entry).slice(0, 25);
     $('past').replaceChildren(...(past.length ? past.map((x) => el('div', 'rej',
       anchor(x.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(x.mint)}`),

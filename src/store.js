@@ -5,6 +5,14 @@ import { dirname } from 'node:path';
 const CHECKPOINTS = { m15: 15 * 60, h1: 3600, h6: 6 * 3600, h24: 24 * 3600 };
 const REPEAT_AFTER = 6 * 3600;
 
+const COST = 0.04;
+// Every pick judged by one exit rule: sold at double, at half, or after a day, less 4% in costs.
+function settledOf(all) {
+  const over = all.filter((s) => s.result);
+  const made = (s) => (s.resultAtClose ?? (s.result === 'stop' ? s.plan.stop : s.plan.target) / s.entry - 1) - COST;
+  return { settled: over.length, hit: over.filter((s) => s.result === 'target').length, stopped: over.filter((s) => s.result === 'stop').length, net: over.length ? over.reduce((a, s) => a + made(s), 0) / over.length : null };
+}
+
 export class Store {
   constructor(file) {
     this.file = file;
@@ -30,7 +38,7 @@ export class Store {
       // Or its wallets sold, you were told, and now smart money is back in: that is news again.
       const back = Boolean(old.exited) && old.exitReason === 'sold' && sig.quiet === false;
       const first = (old.quiet && sig.quiet === false) || back;
-      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, peak: sig.price, trough: sig.price, after: {}, pool0: undefined, drained: undefined });
+      if (first) Object.assign(old, { quiet: false, at: now, entry: sig.price, plan: sig.plan, result: undefined, resultAt: undefined, resultAtClose: undefined, peak: sig.price, trough: sig.price, after: {}, pool0: undefined, drained: undefined });
       if (sig.lastBuy !== undefined) Object.assign(old, { lastBuy: sig.lastBuy, exited: false, exitReason: undefined });
       delete old.turnedBad; // it has just passed again
       if (sig.volume24h !== undefined) {
@@ -78,8 +86,8 @@ export class Store {
     s.trough = Math.min(s.trough, price);
     // Which came first, the target or the stop? Settled once, by the same rule as the test.
     if (s.plan && !s.result && now - s.at <= s.plan.hours * 3600) {
-      if (price <= s.plan.stop) Object.assign(s, { result: 'stop', resultAt: now });
-      else if (price >= s.plan.target) Object.assign(s, { result: 'target', resultAt: now });
+      if (price <= s.plan.stop) Object.assign(s, { result: 'stop', resultAt: now, resultAtClose: price / s.entry - 1 });
+      else if (price >= s.plan.target) Object.assign(s, { result: 'target', resultAt: now, resultAtClose: s.plan.target / s.entry - 1 });
     } else if (s.plan && !s.result && now - s.at > s.plan.hours * 3600) Object.assign(s, { result: 'time', resultAt: now, resultAtClose: price / s.entry - 1 });
     const age = now - s.at;
     for (const [key, secs] of Object.entries(CHECKPOINTS)) {
@@ -108,7 +116,7 @@ export class Store {
         median6h: median(h6),
         doubled: all.length ? all.filter((s) => s.peak >= s.entry * 2).length / all.length : null,
         halved: all.length ? all.filter((s) => s.trough <= s.entry / 2).length / all.length : null,
-        ...(lane === 'alpha' ? { settled: all.filter((s) => s.result).length, hit: all.filter((s) => s.result === 'target').length, stopped: all.filter((s) => s.result === 'stop').length } : {}),
+        ...settledOf(all),
       };
     });
   }

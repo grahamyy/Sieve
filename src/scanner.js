@@ -13,6 +13,7 @@ import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 // The time frames the on-screen chart offers, in seconds per candle.
 export const CHART_FRAMES = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 };
 const CHART_CANDLES = 96;
+const SOL = 'So11111111111111111111111111111111111111112';
 
 // Keep only what is re-read from the cache, so memory (and hosting cost) stays low.
 const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_holding_at }) =>
@@ -155,8 +156,10 @@ export class Scanner {
       warnings: [...safety.warnings, ...social.flags],
       social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
       facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, proven: got.buyers?.proven, led: got.buyers?.leadHold ?? got.buyers?.led4, ...facts },
+      plan: alphaPlan(price ?? priceOf(info)), // every screen's picks are judged by the same exit rule
       ...extra,
     };
+    if (sig.facts.proven > 0) sig.why = [...why, `${sig.facts.proven} wallet${sig.facts.proven === 1 ? '' : 's'} worth following ${sig.facts.proven === 1 ? 'is' : 'are'} in: past coins did better than usual after ${sig.facts.proven === 1 ? 'it' : 'they'} bought`];
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
     if (i >= 0) this.rejects[lane].splice(i, 1);
     // One card per coin for as long as its smart buys are on show.
@@ -372,6 +375,18 @@ export class Scanner {
 
   // The wallets Sieve follows itself: those whose past buys did best for anyone just behind them.
   followed() { return this.book ? this.book.best(nowSec()) : []; }
+
+  // Followed wallets heard straight from Solana, when there is a Helius key.
+  listen(live) { this.live = live; live.start(); }
+  heard(t) { this.keep([t]); }
+  async solUsd() {
+    if (!(nowSec() - (this.sol?.at ?? 0) < 300)) {
+      const q = (await this.dex.quotes([SOL])).get(SOL);
+      if (q) this.sol = { at: nowSec(), usd: q.price };
+    }
+    if (!this.sol) throw new Error('No price for SOL yet');
+    return this.sol.usd;
+  }
 
   async sweepWallets() {
     // A dozen at a time, the longest unread first, so this never crowds out the other scans.

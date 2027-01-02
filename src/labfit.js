@@ -147,7 +147,15 @@ export function walk(all, charts, { rule } = {}) {
 export function addWallets(rows, evs) {
   const by = new Map();
   for (const x of evs) { if (!by.has(x.mint)) by.set(x.mint, []); by.get(x.mint).push(x); }
-  for (const r of rows) Object.assign(r, buyerFacts(by.get(r.mint) ?? [], r.t));
+  for (const r of rows) {
+    const buys = by.get(r.mint) ?? [];
+    Object.assign(r, buyerFacts(buys, r.t));
+    // Counts of followed wallets err on the safe side: in a coin that later ran, later big buyers push
+    // early ones off the list of 100, so a good coin shows fewer of them here than it would have live.
+    const inn = buys.filter((x) => x.start <= r.t - 60 && (!x.end || x.end > r.t) && x.rl >= 3 && !x.bad), p = inn.filter((x) => x.lead > 0.08);
+    r.provHold = p.length; r.prov1 = p.filter((x) => x.start > r.t - HOUR).length; r.prov4 = p.filter((x) => x.start > r.t - 4 * HOUR).length;
+    r.provSum = inn.reduce((a, x) => a + x.lead, 0); r.sum4 = inn.filter((x) => x.start > r.t - 4 * HOUR).reduce((a, x) => a + x.lead, 0);
+  }
   return rows;
 }
 

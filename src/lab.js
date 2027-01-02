@@ -11,7 +11,7 @@ import { CONFIG } from '../config.js';
 import { num, toSec, nowSec, sleep } from './util.js';
 import { hourRows, youngRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf } from './labfit.js';
 
-const WALLET_NAMES = ['goodShare', 'good4Share', 'own4', 'lead4', 'led4', 'ownAll', 'leadAll', 'leadHold', 'ownHold', 'stay', 'badShare'];
+const WALLET_NAMES = ['goodShare', 'good4Share', 'own4', 'lead4', 'led4', 'ownAll', 'leadAll', 'leadHold', 'ownHold', 'stay', 'badShare', 'provHold', 'prov1', 'prov4', 'provSum', 'sum4'];
 const HOUR = 3600, SPAN = 100 * HOUR;
 const g5 = (x) => Number(x.toPrecision(5));
 const g4 = (x) => (Number.isFinite(x) ? Number(x.toPrecision(4)) : null);

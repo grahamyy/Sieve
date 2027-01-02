@@ -16,7 +16,13 @@ import { TradeLog } from './src/tradelog.js';
 import { MODEL } from './src/alphamodel.js';
 import { alphaPlan } from './src/alpha.js';
 import { Study } from './src/study.js';
+<<<<<<< HEAD
 import { Lab } from './src/lab.js';
+=======
+import { WalletBook } from './src/wallets.js';
+import { Trials } from './src/trials.js';
+import { LiveWallets } from './src/live.js';
+>>>>>>> winners
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -53,9 +59,18 @@ store.data.rules = rules;
 // Picks made in the first minutes, before the exit rule was settled, follow the settled one.
 for (const s of store.data.signals) if (s.lane === 'alpha' && !s.result && s.entry > 0) s.plan = alphaPlan(s.entry);
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
+  ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
+    book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials.jsonl'), { target: MODEL.target, stop: MODEL.stop }) })
   : null;
+<<<<<<< HEAD
 const lab = scanner ? new Lab({ dir: join(dirname(store.file), 'lab'), api: scanner.api, sample: root('./lab/coins.csv') }) : null;
+=======
+// What the running test compares. Each is a plain yes or no about a coin when it was written down.
+const SIGNALS = [
+  { name: 'A wallet worth following was in', has: (f) => f.proven >= 1 },
+  { name: 'Two or more were in', has: (f) => f.proven >= 2 },
+];
+>>>>>>> winners
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
 // Needed before sign-in so the iPhone can show the home screen icon.
@@ -157,6 +172,9 @@ async function handle(req, res) {
       scoreboard: store.scoreboard(),
       alphaTest: { base: MODEL.base, tested: { ...MODEL.tested, base: MODEL.base, bands: [...MODEL.bands].reverse() } },
       wallets: store.data.wallets,
+      followed: scanner.followed(),
+      live: scanner.live?.status(),
+      trials: scanner.trials.report(SIGNALS),
       status: scanner.status,
       rejects: scanner.rejects,
       verdicts: scanner.verdicts,
@@ -244,7 +262,11 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
+<<<<<<< HEAD
   setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 60_000);
+=======
+  if (process.env.HELIUS_API_KEY) scanner.listen(new LiveWallets({ key: process.env.HELIUS_API_KEY.trim(), wallets: () => scanner.followed().map((w) => w.address), solUsd: () => scanner.solUsd(), onTrade: (t) => scanner.heard(t) }));
+>>>>>>> winners
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {
