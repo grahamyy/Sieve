@@ -85,7 +85,10 @@ export class Lab {
       for (const r of youngRows(s, x)) young.push(r);
       if (i % 10 === 9) await sleep(1); // let the live app answer in between
     }
-    const { evs } = walk(trades(list, this.coins), charts);
+    const all = trades(list, this.coins);
+    // Wallets on GMGN's smart money feed these days, to see how their past buys did.
+    try { const gm = new Set(readFileSync(join(this.dir, '..', 'trades.jsonl'), 'utf8').split('\n').map((l) => l.match(/"maker":"(\w+)"/)?.[1])); for (const x of all) x.gm = gm.has(x.a) ? 1 : 0; } catch { /* no feed saved */ }
+    const { evs } = walk(all, charts);
     addWallets(rows, evs); addWallets(young, evs);
     this.built = { at: nowSec(), coins: list.length, rows, young, evs, charts };
   }
