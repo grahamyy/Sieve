@@ -6,7 +6,7 @@ const price = { [MINTS.clean]: 0.00024, [MINTS.bundled]: 0.00009, [MINTS.retrace
 export function fakePair(mint) {
   const p = price[mint] ?? 0.0001;
   return { chainId: 'solana', baseToken: { address: mint, symbol: 'SAMPLE' }, priceUsd: String(p), marketCap: p * 1e9, liquidity: { usd: 48_000 },
-    txns: { h1: { buys: 120, sells: 105 }, h24: { buys: 3000, sells: 2800 } }, volume: { h1: 6000, h24: 620_000 }, priceChange: { h1: 2, h24: -18 }, pairCreatedAt: Date.now() - 90 * 3600_000 };
+    txns: { h1: { buys: 120, sells: 105 }, h24: { buys: 3000, sells: 2800 } }, volume: { h1: 6000, h24: 620_000 }, priceChange: { h1: 2, h24: -18 }, pairCreatedAt: Date.now() - 30 * 3600_000 };
 }
 export function startDex(port = 0) {
   const server = createServer((req, res) => res.end(JSON.stringify(req.url.split('/').pop().split(',').map(fakePair))));

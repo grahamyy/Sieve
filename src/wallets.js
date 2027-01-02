@@ -44,6 +44,14 @@ export function buyerFacts(buys, t) {
   };
 }
 
+// The wallets with a record of their own that are still in, and how well their followers did.
+// In a coin that later ran, later big buyers push early ones off the list of 100, so the backtest
+// saw fewer of them in good coins than there really were: these numbers err on the safe side.
+export function followFacts(buys, t) {
+  const inn = buys.filter((x) => x.start <= t - 60 && (!x.end || x.end > t) && x.rl >= 3 && !x.bad), p = inn.filter(isProven), sum = (list) => list.reduce((a, x) => a + x.lead, 0);
+  return { provHold: p.length, prov1: p.filter((x) => x.start > t - HOUR).length, prov4: p.filter((x) => x.start > t - 4 * HOUR).length, provSum: sum(inn), sum4: sum(inn.filter((x) => x.start > t - 4 * HOUR)) };
+}
+
 // A wallet that only buys week-old coins looks good because those rarely crash within a day. So
 // every result is measured against the average buy in coins of the same age (hours since launch).
 const AGES = [0.33, 0.67, 1, 2, 6, 24, 72];

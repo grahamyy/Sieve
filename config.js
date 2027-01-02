@@ -42,7 +42,6 @@ export const CONFIG = {
     maxVolumeVsPeak: 0.35,      // last hour's volume vs. the busiest hour
     minMarketCap: 30_000,
     maxMarketCap: 5_000_000,
-    lookbackHours: 100,          // hourly candles for the days before the last 25 hours
     resolution: '15m',
     minSinceHighMin: 60,        // the high must be at least this old
     maxSinceHighHours: 72,      // and no older than this
@@ -63,10 +62,10 @@ export const CONFIG = {
     maxSocialFlags: 10,
   },
   alpha: {
-    minScore: 70,               // 0-100, where a coin stands among the coins the score was tested on
+    minScore: 90,               // 0-100, where a coin stands among the past coins the score learned from: 90 is the best tenth
     minMarketCap: 20_000,
     maxMarketCap: 20_000_000,
-    minAgeH: 6,                 // tested on coins at least 3 hours old; younger ones mostly crash
+    minAgeH: 3,                 // the winner score is tested on coins 3 hours to 3 days old
     minVolume24h: 20_000,
     minTrades1h: 20,
     minKols: 0,

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { Trials } from '../src/trials.js';
 
 test('trials: every coin is written down once a day, followed, and settled by the rule, winners and losers alike', () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'tr')), 'trials.jsonl'), rule = { target: 1, stop: 0.5 };
+  const file = join(mkdtempSync(join(tmpdir(), 'tr')), 'trials.jsonl'), rule = { target: 1, stop: 0.5, hours: 24, cost: 0.04 };
   const t = new Trials(file, rule), T = 1_800_000_000;
   assert.ok(t.add('A', 1, { lead: 0.2, bad: NaN }, T)); assert.ok(!t.add('A', 2, {}, T + 3600), 'not twice in a day');
   t.add('B', 1, { lead: 0 }, T); t.add('C', 1, {}, T);

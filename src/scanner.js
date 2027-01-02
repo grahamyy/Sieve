@@ -4,9 +4,10 @@ import {
   smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, joinCandles, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
 } from './lanes.js';
 import { socialOf } from './social.js';
-import { marketOf, alphaScore, alphaFacts, alphaPlan } from './alpha.js';
+import { marketOf, alphaScore } from './alpha.js';
+import { winnerFacts, joined, planFor, AGES } from './winner.js';
 import { cleanCandles, readChart } from './chartread.js';
-import { buysOf, buyerFacts, isProven } from './wallets.js';
+import { buysOf, buyerFacts, followFacts, isProven } from './wallets.js';
 import { fetchHistory, outcome } from './history.js';
 import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 
@@ -22,7 +23,7 @@ const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_ho
 // sweep. That keeps the live feed (which only reaches back minutes) read often.
 const SMART_CHECKS = 4;
 const RECHECK = { changed: 2 * 60, listed: 20 * 60, soft: 10 * 60, other: 2 * 3600 };
-const ALPHA_CHARTS = 24, ALPHA_CHECKS = 6; // per sweep, so Alpha leaves the other screens their share
+const ALPHA_CHARTS = 30, ALPHA_CHECKS = 6; // per sweep, so Alpha leaves the other screens their share
 const HOLD_READ_AGAIN = 5 * 60;
 const RETIRE_AFTER_START = 10 * 60;
 const LISTING_FRESH = 15 * 60; // a listing row older than this is not trusted for safety numbers
@@ -47,8 +48,8 @@ const marketCapOf = (info) => {
 };
 
 export class Scanner {
-  constructor({ api, dex, store, config, notify = async () => {}, tradeLog, study, book, trials }) {
-    Object.assign(this, { api, dex, store, config, notify, tradeLog, study, book, trials });
+  constructor({ api, dex, store, config, notify = async () => {}, tradeLog, study, book, trials, winner }) {
+    Object.assign(this, { api, dex, store, config, notify, tradeLog, study, book, trials, winner });
     this.trades = new Map();
     this.smartChecked = new Map();
     this.holdRead = new Map(); // coin -> when its smart-holder list was last read before a sold alert
@@ -65,8 +66,10 @@ export class Scanner {
     this.refreshing = {};
     this.ranAt = {};
     this.charts = new Map();
-    this.hourly = new Map(); // coin -> { at, rows } of hourly candles for the .786 screen
-    this.alphaCharts = new Map(); // coin -> { at, candles } for the Alpha score
+    this.hourly = new Map(); // coin -> { at, rows } of hourly candles, for the .786 screen and the winner score
+    this.alphaCharts = new Map(); // coin -> { at, candles } for the winner score
+    this.buyers = new Map(); // coin -> { at, b } what its buyers' records say
+    this.rated = new Map(); // coin -> { at, w } its latest winner score
     this.sweeps = {
       alpha: this.sweepAlpha, smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
       wallets: this.sweepWallets, outcomes: this.sweepOutcomes, backfill: this.sweepBackfill, trials: this.sweepTrials, book: this.sweepBook,
@@ -103,6 +106,7 @@ export class Scanner {
     }
     const safeties = partial ? early : judge({ mint, info, security, listing: row, holders, traders });
     const buyers = this.readBuyers(traders);
+    if (buyers) this.keepFew(this.buyers, mint, { at: nowSec(), b: buyers }, 300);
     const result = { at: nowSec(), buyers, mint, info, holders: slim(holders), traders: slim(traders), safeties, partial, social: socialOf(info, row, holders) };
     this.cache.set(mint, result);
     this.verdicts[safeties[page].verdict] = (this.verdicts[safeties[page].verdict] || 0) + 1;
@@ -116,7 +120,43 @@ export class Scanner {
     if (!this.book?.size || !traders.length) return undefined;
     const buys = buysOf(traders).map((x) => ({ ...x, ...this.book.of(x.a) }));
     const proven = buys.filter((x) => isProven(x) && !x.end && x.buy >= 100);
-    return { ...buyerFacts(buys, now), proven: proven.length, known: buys.filter((x) => x.rl >= 2).length };
+    return { ...buyerFacts(buys, now), ...followFacts(buys, now), proven: proven.length, known: buys.filter((x) => x.rl >= 2).length };
+  }
+
+  keepFew(map, key, value, most) { map.delete(key); map.set(key, value); if (map.size > most) map.delete(map.keys().next().value); return value; }
+
+  // The days before today change little, so hourly candles are kept for an hour.
+  async olderCandles(mint) {
+    const now = nowSec(), have = this.hourly.get(mint);
+    if (have && now - have.at < 3600) return have.rows;
+    return this.keepFew(this.hourly, mint, { at: now, rows: await this.api.candles(mint, '1h', now - 100 * 3600, now) }, 500).rows;
+  }
+
+  async buyersOf(mint) {
+    const have = this.buyers.get(mint);
+    if (have && nowSec() - have.at < 1800) return have.b;
+    if (!this.book?.size) return undefined;
+    return this.keepFew(this.buyers, mint, { at: nowSec(), b: this.readBuyers(await this.api.traders(mint)) }, 300).b;
+  }
+
+  // The winner score of one coin, read exactly as in the backtest. `no` says why it has none.
+  async rate(mint) {
+    if (!this.winner?.ready) return undefined;
+    const now = nowSec(), have = this.rated.get(mint);
+    if (have && now - have.at < 600) return have.w;
+    const t = Math.floor(now / 900) * 900, recent = await this.alphaChart(mint), older = cleanCandles(await this.olderCandles(mint));
+    const [c, all] = joined(recent, older, t), last = c[c.length - 1], opened = all[0]?.t;
+    const f = last && opened > now - 98.5 * 3600 ? winnerFacts(recent, older, t, opened) : null;
+    let w;
+    if (!last || t - last.t > 2700) w = { no: 'No trades in the last 45 minutes' };
+    else if (!(opened > now - 98.5 * 3600) || f?.ageH > AGES.max) w = { no: 'Older than 3 days, where the winner score is not tested' };
+    else if (!f || f.ageH < AGES.min) w = { no: 'Too young for the winner score (it needs 3 hours of chart)' };
+    else if (f.vol1 < 1000 || f.mc < 15_000) w = { no: 'Too quiet for the winner score' };
+    else {
+      const all = { ...f, ...(await this.buyersOf(mint)) }, got = this.winner.score(all);
+      w = { ...got, ageH: f.ageH, ...this.winner.reasons(all, got.raw) };
+    }
+    return this.keepFew(this.rated, mint, { at: now, w }, 500).w;
   }
 
   // Remembers why a coin was turned away, for the "Rejected" list on each screen.
@@ -145,6 +185,8 @@ export class Scanner {
       this.noteReject(lane, mint, { symbol: name, marketCap: marketCapOf(info), stage: 'full check', reasons, near });
       return false;
     }
+    // Coins old enough for it carry their winner score on every screen. If it cannot be read, the card does without.
+    const win = lane === 'fresh' ? undefined : await this.rate(mint).catch((e) => { if (/Rate limited|refused/.test(e.message)) throw e; });
     const sig = {
       lane, mint,
       symbol: name,
@@ -155,11 +197,13 @@ export class Scanner {
       why,
       warnings: [...safety.warnings, ...social.flags],
       social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
-      facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, proven: got.buyers?.proven, led: got.buyers?.leadHold ?? got.buyers?.led4, ...facts },
-      plan: alphaPlan(price ?? priceOf(info)), // every screen's picks are judged by the same exit rule
+      facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, proven: got.buyers?.proven, led: got.buyers?.leadHold ?? got.buyers?.led4, win: win?.place, ...facts },
+      win: win?.place === undefined ? undefined : { place: win.place, pick: win.pick },
+      plan: planFor(price ?? priceOf(info)), // every screen's picks are judged by the same exit rule
       ...extra,
     };
     if (sig.facts.proven > 0) sig.why = [...why, `${sig.facts.proven} wallet${sig.facts.proven === 1 ? '' : 's'} worth following ${sig.facts.proven === 1 ? 'is' : 'are'} in: past coins did better than usual after ${sig.facts.proven === 1 ? 'it' : 'they'} bought`];
+    if (sig.win && lane !== 'alpha') sig.why = [...sig.why, `Winner score ${sig.win.place} of 100${sig.win.pick ? ': in the best tenth' : ''}`];
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
     if (i >= 0) this.rejects[lane].splice(i, 1);
     // One card per coin for as long as its smart buys are on show.
@@ -414,14 +458,7 @@ export class Scanner {
     const now = nowSec();
     const recent = await this.api.candles(mint, cfg.resolution, now - 25 * 3600, now);
     this.study?.add(mint, recent, cfg);
-    // The days before change little, so the hourly candles are kept for an hour.
-    let older = this.hourly.get(mint);
-    if (recent.length && !(older && now - older.at < 3600)) {
-      older = { at: now, rows: await this.api.candles(mint, '1h', now - cfg.lookbackHours * 3600, now) };
-      this.hourly.set(mint, older);
-      if (this.hourly.size > 400) this.hourly.delete(this.hourly.keys().next().value);
-    }
-    const candles = recent.length ? joinCandles(older.rows, recent) : recent;
+    const candles = recent.length ? joinCandles(await this.olderCandles(mint), recent) : recent;
     if (candles.length && !this.sampledCandle) {
       this.sampledCandle = true; // one line, to confirm which field is the USD volume
       const k = candles[candles.length - 1];
@@ -499,8 +536,8 @@ export class Scanner {
     return { listed: all.length, charted: rows.length, skipped, inZone };
   }
 
-  // Alpha: a wide list from GMGN, live market numbers for all of it from DEX Screener (cheap),
-  // charts for the coins still in the running, and the full safety check for the best few.
+  // Alpha: a wide list from GMGN, live market numbers for all of it from DEX Screener (cheap), the
+  // winner score for every coin in the ages it was tested on, and the full safety check for the best.
   async sweepAlpha() {
     const cfg = this.config.alpha;
     const range = { min_marketcap: cfg.minMarketCap, max_marketcap: cfg.maxMarketCap };
@@ -519,43 +556,45 @@ export class Scanner {
       const misses = [];
       const need = (ok, text) => { if (!ok) misses.push(text); };
       need(m.marketCap >= cfg.minMarketCap && m.marketCap <= cfg.maxMarketCap, `Market cap ${usd(m.marketCap)}`);
-      need(m.age >= cfg.minAgeH, `Age ${m.age === undefined ? '?' : m.age.toFixed(1)}h (min ${cfg.minAgeH}h)`);
       need(m.liq >= cfg.safety.minLiquidityUsd, `Liquidity ${usd(m.liq)} (min ${usd(cfg.safety.minLiquidityUsd)})`);
       need(m.vol24usd >= cfg.minVolume24h, `24h volume ${usd(m.vol24usd)} (min ${usd(cfg.minVolume24h)})`);
       need(m.tx >= cfg.minTrades1h, `1h trades ${m.tx} (min ${cfg.minTrades1h})`);
       misses.push(...obviousReject(row, cfg.safety));
       if (misses.length) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: misses }); continue; }
-      // Before its chart is read, a coin is ranked on its market numbers alone.
-      running.push({ mint, row, q, m, first: alphaScore(m).raw });
+      // A pool can open days after its coin did, so this only rules out coins that are surely too old.
+      if (m.age > AGES.max) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: ['Older than 3 days, where the winner score is not tested'] }); continue; }
+      running.push({ mint, row, q, m });
     }
-    running.sort((a, b) => b.first - a.first);
+    // The coins whose score is oldest go first. Three at a time: one by one they would queue behind every other screen.
+    const stale = running.filter((x) => !(now - (this.rated.get(x.mint)?.at ?? 0) < 600)).sort((a, b) => (this.rated.get(a.mint)?.at ?? 0) - (this.rated.get(b.mint)?.at ?? 0)).slice(0, ALPHA_CHARTS);
+    const threes = Array.from({ length: Math.ceil(stale.length / 3) }, (_, i) => stale.slice(i * 3, i * 3 + 3));
+    await this.forEachCoin(threes, (group) => Promise.all(group.map((x) => this.rate(x.mint))));
     const scored = [];
-    // Three charts at a time: asked for one by one they would queue behind every other screen.
-    const top = running.slice(0, ALPHA_CHARTS);
-    const threes = Array.from({ length: Math.ceil(top.length / 3) }, (_, i) => top.slice(i * 3, i * 3 + 3));
-    await this.forEachCoin(threes, (group) => Promise.all(group.map(async (x) => {
-      const chart = readChart(await this.alphaChart(x.mint), Math.floor(nowSec() / 900) * 900);
-      if (!chart) return;
-      const f = { ...chart, ...x.m };
-      scored.push({ ...x, f, a: alphaScore(f) });
-    })));
-    for (const x of scored) if (x.a.score < cfg.minScore) this.noteReject('alpha', x.mint, { symbol: x.row.symbol, marketCap: x.m.marketCap, stage: 'score', reasons: [`Alpha score ${x.a.score} (min ${cfg.minScore})`, ...alphaFacts(x.f, x.a).cons.slice(0, 2)], near: x.a.score >= cfg.minScore - 5 });
-    const best = scored.filter((x) => x.a.score >= cfg.minScore).sort((a, b) => b.a.raw - a.a.raw).slice(0, ALPHA_CHECKS);
+    for (const x of running) {
+      const w = this.rated.get(x.mint)?.w;
+      if (!w) continue;
+      const turnAway = (reasons, near) => this.noteReject('alpha', x.mint, { symbol: x.row.symbol, marketCap: x.m.marketCap, stage: 'score', reasons, near });
+      if (w.no) { turnAway([w.no]); continue; }
+      const chart = readChart(this.alphaCharts.get(x.mint)?.candles ?? [], Math.floor(now / 900) * 900);
+      this.trials?.learn(x.mint, { win: w.place, was: chart ? alphaScore({ ...chart, ...x.m }).score : undefined }, undefined, now);
+      if (w.ageH < cfg.minAgeH) turnAway([`Age ${w.ageH.toFixed(1)}h (min ${cfg.minAgeH}h)`]);
+      else if (w.place < cfg.minScore) turnAway([`Winner score ${w.place} (min ${cfg.minScore})`, ...w.cons.slice(0, 2)], w.place >= cfg.minScore - 5);
+      else scored.push({ ...x, w });
+    }
+    const best = scored.sort((a, b) => b.w.raw - a.w.raw).slice(0, ALPHA_CHECKS);
     let passed = 0;
-    await this.forEachCoin(best, async ({ mint, row, q, f, a }) => {
+    await this.forEachCoin(best, async ({ mint, row, q, m, w }) => {
       const got = await this.inspect(mint, row, { page: 'alpha' });
-      const { pros, cons, setup } = alphaFacts(f, a);
-      const plan = alphaPlan(q.price);
       if (await this.emit('alpha', got, {
         symbol: row.symbol,
         price: q.price,
-        facts: { alpha: a.score, ageH: f.age, volume24h: f.vol24usd, trades1h: f.tx, smart: f.smart, holders: f.holders },
-        extra: { alpha: { setup, pros, cons, band: a.band }, plan, levels: { high: f.high, low: f.low } },
-        total: a.score,
-        why: pros,
+        facts: { alpha: w.place, ageH: w.ageH, volume24h: m.vol24usd, trades1h: m.tx, smart: m.smart, holders: m.holders },
+        extra: { alpha: { pros: w.pros, cons: w.cons } },
+        total: w.place,
+        why: w.pros,
       })) passed++;
     });
-    return { listed: rows.size, quoted: quotes.size, charted: scored.length, checked: best.length, passed };
+    return { listed: rows.size, quoted: quotes.size, inAge: running.length, scored: running.filter((x) => this.rated.get(x.mint)?.w.place).length, checked: best.length, passed };
   }
 
   // Every busy coin goes into the running test, picked or not.
@@ -605,7 +644,7 @@ export class Scanner {
     if (have && now - have.at < 600) return have.candles;
     const candles = cleanCandles(await this.api.candles(mint, '15m', now - 25 * 3600, now));
     this.alphaCharts.set(mint, { at: now, candles });
-    if (this.alphaCharts.size > 150) this.alphaCharts.delete(this.alphaCharts.keys().next().value);
+    if (this.alphaCharts.size > 300) this.alphaCharts.delete(this.alphaCharts.keys().next().value);
     return candles;
   }
 

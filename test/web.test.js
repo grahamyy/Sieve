@@ -96,7 +96,7 @@ test('opting in to no password opens the page but protects the topic and setting
   assert.match(home.text, /Smart buys/);
   const state = JSON.parse((await visit(app.url, '/api/state')).text);
   // The Alpha page's results table reads these; without them it opens empty.
-  assert.ok(state.alphaTest.tested.bands.length >= 3 && state.alphaTest.tested.base.n > 0 && state.alphaTest.tested.notes.length);
+  assert.ok(state.winnerTest.bands.length >= 3 && state.winnerTest.all.n > 0 && state.winnerTest.picks.n > 0 && state.winnerTest.notes.length);
   assert.equal(state.open, true);
   assert.equal(state.alerts.ntfy, true);
   assert.equal(state.alerts.topic, undefined);
