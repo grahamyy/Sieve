@@ -122,7 +122,7 @@
     </div>
     <div id="trials" class="card"></div>
     <div id="board"></div>
-    <div class="card"><div class="sym">Best alerts of the last day</div><div id="past" class="meta"></div></div>
+    <div class="card"><div class="sym">Alerts of the last day, newest first</div><div id="past" class="meta"></div></div>
     <div class="card">
       <div class="sym">Wallets Sieve follows</div>
       <p class="meta">Picked by what happened to coins after they bought, over coins that are finished. Their own profit said nothing in testing.</p>
@@ -234,7 +234,9 @@ const of100 = (x) => `${Math.round(x * 100)} of 100`;
 function planBox(s) {
   const plan = s.plan, cap = (p) => (s.supply > 0 ? usd(p * s.supply) : price(p));
   const box = (label, value, cls) => el('div', '', el('span', '', label), el('b', cls || '', value));
-  return plan ? el('div', 'plan', box('Found at', cap(plan.entry)), box(`Target ${signed(plan.target / plan.entry - 1)}`, cap(plan.target), 'good'), box(`Stop ${signed(plan.stop / plan.entry - 1)}`, cap(plan.stop), 'bad')) : null;
+  const now = s.lastPrice > 0 ? s.lastPrice : plan?.entry, left = plan ? s.at + plan.hours * 3600 - Date.now() / 1000 : 0;
+  return plan ? el('div', '', el('div', 'plan', box('Found at', cap(plan.entry)), box(`Target ${signed(plan.target / plan.entry - 1)}`, cap(plan.target), 'good'), box(`Stop ${signed(plan.stop / plan.entry - 1)}`, cap(plan.stop), 'bad')),
+    el('div', 'meta', s.result ? '' : left <= 0 ? `Its ${plan.hours} hours are up.` : `From here: ${signed(plan.target / now - 1)} to target, ${signed(plan.stop / now - 1)} to stop. ${left >= 5400 ? `${Math.round(left / 3600)} hours` : `${Math.max(1, Math.round(left / 60))} minutes`} of its ${plan.hours} left.`)) : null;
 }
 function alphaPart(s) {
   const a = s.alpha || {}, t = state.winnerTest;
@@ -287,7 +289,7 @@ function card(s, also = []) {
     s.exited ? el('span', 'tag sold', s.exitReason === 'cap' ? 'ABOVE YOUR MARKET CAP LIMIT' : 'SMART WALLETS SOLD') : null,
     brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
     crashed(s) ? el('span', 'tag sold', 'DOWN 60%+ SINCE ALERT') : null,
-    s.win?.pick && s.lane !== 'alpha' ? el('span', 'tag new', 'WINNER PICK') : null,
+    s.win?.pick && (also.length || s.lane !== 'alpha') ? el('span', 'tag new', 'WINNER PICK') : null,
     s.result === 'target' ? el('span', 'tag new', 'HIT TARGET') : s.result === 'stop' ? el('span', 'tag sold', 'HIT STOP') : null,
     s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
   ].filter(Boolean);
@@ -307,7 +309,7 @@ function card(s, also = []) {
   const so = socialLinks(s.social);
   c.extra.replaceChildren(...(so ? [so] : []));
   c.chart.set(s.supply, [
-    s.levels?.fib > 0 ? ['.786', s.levels.fib, 'var(--warn)'] : null,
+    s.levels?.fib > 0 ? [s.levels.scale === 'log' ? '.786 log' : '.786', s.levels.fib, 'var(--warn)'] : null,
     s.plan && s.lane === 'alpha' ? ['target', s.plan.target, 'var(--good)'] : null,
     s.plan && s.lane === 'alpha' ? ['stop', s.plan.stop, 'var(--bad)'] : null,
     s.entry > 0 ? [s.quiet ? 'listed' : 'alert', s.entry, 'var(--mute)'] : null,
@@ -633,7 +635,7 @@ function render() {
   } else if (!$('list').hidden) {
     // Live setups first, best score on top. Small single buys, then older or broken ones, follow.
     const group = (x) => (sunk(x) ? 3 : x.watching ? 1 : current(x) ? 0 : 2);
-    const rows = state.signals.filter((x) => x.lane === tab).sort((a, b) => group(a) - group(b) || b.score - a.score || b.at - a.at);
+    const rows = state.signals.filter((x) => x.lane === tab).sort((a, b) => group(a) - group(b) || (tab === 'retrace' ? Boolean(b.win?.pick) - Boolean(a.win?.pick) : 0) || b.score - a.score || b.at - a.at);
     for (const [i, x] of rows.entries()) {
       if (group(x) === 1 && (i === 0 || group(rows[i - 1]) < 1)) nodes.push(watchNote);
       if (group(x) >= 2 && (i === 0 || group(rows[i - 1]) < 2)) nodes.push(olderNote);
@@ -678,7 +680,7 @@ function render() {
         ...[{ name: 'All busy coins', ...t.all }, ...t.signals].map((x) => el('tr', '', el('td', '', x.name), el('td', '', String(x.n)), ...(x.n >= 20 ? [pct(x.hit), pct(x.half), signed(x.net)] : ['–', '–', '–']).map((v) => el('td', '', v))))),
       el('p', 'meta', 'Sold at +50%, at −30%, or after 12 hours, less 4% in costs. A line needs 20 coins before it shows, and about 200 before it means much.')] : []));
     $('followed').replaceChildren(...(state.followed?.length ? [el('p', '', `${state.followed.length} wallets`), ...state.followed.map((w) => el('div', '', anchor(`${w.address.slice(0, 6)}…${w.address.slice(-4)}`, `https://gmgn.ai/sol/address/${encodeURIComponent(w.address)}`), ` · ${w.rl} coins · buyers after it did ${Math.round(w.lead * 100)} points better than usual`))] : ['None yet.']));
-    const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.peak / b.entry - a.peak / a.entry).slice(0, 25);
+    const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.at - a.at).slice(0, 40);
     $('past').replaceChildren(...(past.length ? past.map((x) => el('div', 'rej',
       anchor(x.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(x.mint)}`),
       ` · ${NAMES[x.lane]} · ${ago(x.at)} · now `, el('span', x.lastPrice >= x.entry ? 'good' : 'bad', signed(x.lastPrice / x.entry - 1)),
