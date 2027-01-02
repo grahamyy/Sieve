@@ -139,6 +139,16 @@ export class Lab {
       auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), train: q.get('both') ? top(train) : undefined, test: top(held) };
   }
 
+  // Long questions run as jobs: ask with &job=name, then read the answer with ?job=name.
+  job(q) {
+    const name = q.get('job'); this.jobs ??= {};
+    if (q.get('of')) {
+      const j = this.jobs[name] = { at: nowSec(), running: true };
+      this.ask(q).then((r) => { Object.assign(j, { running: false, took: nowSec() - j.at, r }); }, (e) => { Object.assign(j, { running: false, error: e.message }); });
+    }
+    return this.jobs[name] ?? { jobs: Object.keys(this.jobs) };
+  }
+
   async ask(q) {
     if (q.get('of') === 'learn') return this.learn(q);
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
