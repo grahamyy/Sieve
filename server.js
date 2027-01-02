@@ -196,6 +196,7 @@ async function handle(req, res) {
     if (q('fit')) { // learn on set 0, show how it does on set 0 and set 1
       const keep = parseFilter(q('f'));
       const sets = [0, 1].map((s) => lab.rowsPast(s, rule).filter(keep));
+      if (q('join')) sets[0] = [...sets[0], ...sets[1]]; // once the choices are made, learn from both
       const labels = { good: (r) => r.y.good, crash: (r) => (r.y.fEnd <= -0.5 ? 1 : 0) };
       const use = q('use') ? q('use').split(',') : featureNames(sets[0]).filter((n) => !(q('drop') || '').split(',').includes(n));
       const opt = { l2: Number(q('l2')) || 12, k: Number(q('k')) || 5 };
@@ -209,7 +210,9 @@ async function handle(req, res) {
       const mix = Number(q('mix') ?? 1);
       const total = (r) => cardScore(cards.good, r) - mix * cardScore(cards.crash, r) + (q('market') ? r.mkGood - mix * r.mkCrash : 0);
       const ranked = sets.map((rows) => quantiles(rows.map((r) => ({ ...r, total: total(r) })), 'total', Number(q('bands')) || 5));
-      return send(res, 200, { base: sets.map(stat), ...out, design: ranked[0], check: ranked[1] });
+      const totals = sets[0].map(total).sort((a, b) => a - b);
+      const scale = Array.from({ length: 21 }, (_, i) => Math.round(totals[Math.min(totals.length - 1, Math.floor((i * totals.length) / 20))] * 100) / 100);
+      return send(res, 200, { base: sets.map(stat), ...out, scale, design: ranked[0], check: ranked[1] });
     }
     const names = q('by') ? (q('by') === 'all' ? featureNames(rows) : q('by').split(',')) : [];
     if (q('setups')) return send(res, 200, { all: stat(rows), setups: Object.fromEntries(Object.entries(SETUPS).map(([k, is]) => [k, stat(rows.filter(is))])) });
