@@ -149,7 +149,7 @@ export function parseFilter(text) {
 
 // Each number is cut into steps and each step earns points: a small logistic model on those
 // steps, held close to zero so that weak evidence earns few points.
-export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 300 } = {}) {
+export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 40 } = {}) {
   const spec = names.map((name) => {
     const s = rows.map((r) => r[name]).filter(Number.isFinite).sort((a, b) => a - b);
     const cuts = [...new Set(Array.from({ length: k - 1 }, (_, i) => g5(s[Math.floor(((i + 1) * s.length) / k)])))].filter((c) => c > s[0]);
@@ -163,18 +163,26 @@ export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 300 } = {
   const sw = rows.map((r) => 1 / per.get(r.mint));
   const p0 = Math.min(0.99, Math.max(0.01, mean(y)));
   let b = Math.log(p0 / (1 - p0));
+  // One number at a time, each against what the others already explain, so that numbers
+  // telling the same story share the points instead of each earning all of them.
+  const z = new Float64Array(X.length).fill(b);
   for (let it = 0; it < rounds; it++) {
-    const grad = spec.map((c) => c.w.map((w) => l2 * w)), hess = spec.map((c) => c.w.map(() => l2));
-    let gb = 0, hb = 1e-6;
-    for (let i = 0; i < X.length; i++) {
-      let z = b;
-      for (let j = 0; j < spec.length; j++) if (X[i][j] >= 0) z += spec[j].w[X[i][j]];
-      const p = 1 / (1 + Math.exp(-z)), g = sw[i] * (p - y[i]), h = sw[i] * p * (1 - p);
-      gb += g; hb += h;
-      for (let j = 0; j < spec.length; j++) if (X[i][j] >= 0) { grad[j][X[i][j]] += g; hess[j][X[i][j]] += h; }
+    for (let j = 0; j < spec.length; j++) {
+      const w = spec[j].w, grad = w.map((v) => l2 * v), hess = w.map(() => l2);
+      for (let i = 0; i < X.length; i++) {
+        const q = X[i][j];
+        if (q < 0) continue;
+        const p = 1 / (1 + Math.exp(-z[i]));
+        grad[q] += sw[i] * (p - y[i]); hess[q] += sw[i] * p * (1 - p);
+      }
+      const d = w.map((_, q) => -grad[q] / hess[q]);
+      for (let q = 0; q < w.length; q++) w[q] += d[q];
+      for (let i = 0; i < X.length; i++) if (X[i][j] >= 0) z[i] += d[X[i][j]];
     }
-    b -= 0.3 * gb / hb;
-    for (let j = 0; j < spec.length; j++) for (let q = 0; q < spec[j].w.length; q++) spec[j].w[q] -= 0.3 * grad[j][q] / (hess[j][q] + l2);
+    let gb = 0, hb = 1e-6;
+    for (let i = 0; i < X.length; i++) { const p = 1 / (1 + Math.exp(-z[i])); gb += sw[i] * (p - y[i]); hb += sw[i] * p * (1 - p); }
+    const db = -gb / hb; b += db;
+    for (let i = 0; i < X.length; i++) z[i] += db;
   }
   return { b: r3(b), card: spec.map((c) => [c.name, c.cuts, c.w.map((w) => Math.round(w * 100) / 100)]) };
 }
