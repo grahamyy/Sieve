@@ -1,6 +1,6 @@
 // Collects old candles and the biggest buyers of a fixed, shuffled list of past coins (taken
 // from a public data set that recorded them at the time, so coins that died are included).
-import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fetchHistory } from './history.js';
@@ -130,7 +130,11 @@ export class Lab {
     for (const r of [...train, ...held]) r.p = guess(model, r);
     const ranked = train.map((r) => r.p).sort((a, b) => b - a), cut = (share) => ranked[Math.floor(ranked.length * share)];
     const top = (list) => Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, ((l) => ({ ...stat(l), sure: spread(l), sureHit: spread(l, (r) => r.y.good) }))(firstOnly(list.filter((r) => r.p >= cut(x))))]).concat([['all', stat(firstOnly(list))]]));
-    if (q.get('keep')) { this.models ??= {}; this.models[q.get('keep')] = { model, cuts: Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, cut(x)])), use }; }
+    // &save=winner writes the finished model for the live app, with the score each share of hours reached.
+    if (q.get('save') === 'winner') {
+      const sorted = [...ranked].reverse(), scale = Array.from({ length: 101 }, (_, i) => +sorted[Math.min(sorted.length - 1, Math.floor((i / 100) * sorted.length))].toFixed(5));
+      writeFileSync(join(this.dir, '..', 'winnermodel.json'), JSON.stringify({ made: nowSec(), rule, coins: new Set(train.map((r) => r.mint)).size, rows: train.length, use, scale, model }));
+    }
     return { trained: train.length, coins: new Set(train.map((r) => r.mint)).size, tested: held.length, testCoins: new Set(held.map((r) => r.mint)).size,
       auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), train: q.get('both') ? top(train) : undefined, test: top(held) };
   }
