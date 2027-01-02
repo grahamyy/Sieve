@@ -142,3 +142,49 @@ export function parseFilter(text) {
   const parts = String(text || '').split(',').filter(Boolean).map((p) => { const m = p.match(/^([A-Za-z0-9]+)(>|<)(-?[\d.]+)$/); if (!m) throw new Error(`Bad filter ${p}`); return [m[1], m[2], Number(m[3])]; });
   return (r) => parts.every(([k, op, v]) => (op === '>' ? r[k] > v : r[k] < v));
 }
+
+// ---- Fitting a scorecard ----
+
+// Each number is cut into steps and each step earns points: a small logistic model on those
+// steps, held close to zero so that weak evidence earns few points.
+export function fitCard(rows, names, label, { k = 5, l2 = 12, rounds = 300 } = {}) {
+  const spec = names.map((name) => {
+    const s = rows.map((r) => r[name]).filter(Number.isFinite).sort((a, b) => a - b);
+    const cuts = [...new Set(Array.from({ length: k - 1 }, (_, i) => g5(s[Math.floor(((i + 1) * s.length) / k)])))].filter((c) => c > s[0]);
+    return { name, cuts, w: new Array(cuts.length + 1).fill(0) };
+  });
+  const step = (c, v) => (Number.isFinite(v) ? c.cuts.filter((x) => v >= x).length : -1);
+  const X = rows.map((r) => spec.map((c) => step(c, r[c.name])));
+  const y = rows.map(label);
+  const per = new Map(); // a coin sampled three times counts once in all
+  for (const r of rows) per.set(r.mint, (per.get(r.mint) || 0) + 1);
+  const sw = rows.map((r) => 1 / per.get(r.mint));
+  const p0 = Math.min(0.99, Math.max(0.01, mean(y)));
+  let b = Math.log(p0 / (1 - p0));
+  for (let it = 0; it < rounds; it++) {
+    const grad = spec.map((c) => c.w.map((w) => l2 * w)), hess = spec.map((c) => c.w.map(() => l2));
+    let gb = 0, hb = 1e-6;
+    for (let i = 0; i < X.length; i++) {
+      let z = b;
+      for (let j = 0; j < spec.length; j++) if (X[i][j] >= 0) z += spec[j].w[X[i][j]];
+      const p = 1 / (1 + Math.exp(-z)), g = sw[i] * (p - y[i]), h = sw[i] * p * (1 - p);
+      gb += g; hb += h;
+      for (let j = 0; j < spec.length; j++) if (X[i][j] >= 0) { grad[j][X[i][j]] += g; hess[j][X[i][j]] += h; }
+    }
+    b -= 0.3 * gb / hb;
+    for (let j = 0; j < spec.length; j++) for (let q = 0; q < spec[j].w.length; q++) spec[j].w[q] -= 0.3 * grad[j][q] / (hess[j][q] + l2);
+  }
+  return { b: r3(b), card: spec.map((c) => [c.name, c.cuts, c.w.map((w) => Math.round(w * 100) / 100)]) };
+}
+export const cardScore = (card, r) => card.reduce((a, [name, cuts, w]) => a + (Number.isFinite(r[name]) ? w[cuts.filter((x) => r[name] >= x).length] : 0), 0);
+
+export function auc(rows, score, label) {
+  const s = rows.map((r) => [score(r), label(r)]).sort((a, b) => a[0] - b[0]);
+  let pos = 0, neg = 0, rank = 0;
+  for (let i = 0; i < s.length;) {
+    let j = i; while (j < s.length && s[j][0] === s[i][0]) j++;
+    for (let q = i; q < j; q++) if (s[q][1]) { rank += (i + j + 1) / 2; pos++; } else neg++;
+    i = j;
+  }
+  return pos && neg ? r3((rank - (pos * (pos + 1)) / 2) / (pos * neg)) : null;
+}

@@ -13,8 +13,9 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
+import { SETUPS } from './src/chartread.js';
 import { Study } from './src/study.js';
-import { Lab, stat, quantiles, featureNames, parseFilter } from './src/lab.js';
+import { Lab, stat, quantiles, featureNames, parseFilter, fitCard, cardScore, auc } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -183,7 +184,25 @@ async function handle(req, res) {
     if (!allowed('lab', 200, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
     const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
     const rows = (q('from') === 'smart' ? lab.rowsSmart(rule) : lab.rowsPast(q('set') === null ? 0 : Number(q('set')), rule)).filter(parseFilter(q('f')));
+    if (q('fit')) { // learn on set 0, show how it does on set 0 and set 1
+      const keep = parseFilter(q('f'));
+      const sets = [0, 1].map((s) => lab.rowsPast(s, rule).filter(keep));
+      const labels = { good: (r) => r.y.good, crash: (r) => (r.y.fEnd <= -0.5 ? 1 : 0) };
+      const use = q('use') ? q('use').split(',') : featureNames(sets[0]).filter((n) => !(q('drop') || '').split(',').includes(n));
+      const opt = { l2: Number(q('l2')) || 12, k: Number(q('k')) || 5 };
+      const out = {}, cards = {};
+      for (const [name, label] of Object.entries(labels)) {
+        const m = fitCard(sets[0], use, label, opt);
+        cards[name] = m.card;
+        out[name] = { auc: sets.map((rows) => auc(rows, (r) => cardScore(m.card, r), label)), ...(q('show') ? m : {}) };
+      }
+      const mix = Number(q('mix') ?? 1);
+      const total = (r) => cardScore(cards.good, r) - mix * cardScore(cards.crash, r);
+      const ranked = sets.map((rows) => quantiles(rows.map((r) => ({ ...r, total: total(r) })), 'total', Number(q('bands')) || 5));
+      return send(res, 200, { base: sets.map(stat), ...out, design: ranked[0], check: ranked[1] });
+    }
     const names = q('by') ? (q('by') === 'all' ? featureNames(rows) : q('by').split(',')) : [];
+    if (q('setups')) return send(res, 200, { all: stat(rows), setups: Object.fromEntries(Object.entries(SETUPS).map(([k, is]) => [k, stat(rows.filter(is))])) });
     const extra = (q('also') || '').split(';').filter(Boolean).map((f) => [f, stat(rows.filter(parseFilter(f)))]);
     return send(res, 200, { all: stat(rows), also: extra, by: Object.fromEntries(names.map((n) => [n, quantiles(rows, n, Number(q('k')) || 5)])) });
   }

@@ -104,3 +104,18 @@ export function whatNext(candles, t, { hours = 24, target = 0.5, stop = 0.3, cos
     f1: at(1), f4: at(4), fEnd: end / e - 1, traded: after.length,
   };
 }
+
+const between = (x, lo, hi) => x >= lo && x <= hi;
+// Chart setups traders look for, each written down as plain numbers so it can be tested.
+export const SETUPS = {
+  pullback: (f) => f.multiple >= 2 && between(f.retrace, 0.6, 0.88) && f.deepest <= 0.93 && f.floorAgeH >= 2 && f.higherLow >= 0 && f.volPeak <= 0.35,
+  base: (f) => f.squeeze <= 0.45 && Math.abs(f.ret4) < 0.12 && f.active >= 0.7 && f.aboveVwap > -0.15 && f.trend > -0.03,
+  trendDip: (f) => f.trend > 0.01 && between(f.aboveEma, -0.08, 0.02) && f.higherLow > -0.02 && f.ret24 > 0,
+  breakout: (f) => between(f.breakout, 0, 0.2) && f.volNow >= 1.5 && f.upVol >= 0.55,
+  reclaim: (f) => between(f.aboveVwap, 0, 0.12) && f.ret4 > 0 && f.ret24 < 0,
+  washout: (f) => f.fromHigh <= -0.6 && between(f.bounce, 0.08, 0.6) && f.volNow >= 1.2 && between(f.floorAgeH, 0.5, 8) && f.upVol >= 0.55,
+  chase: (f) => f.ret4 >= 0.3,
+  painted: (f) => f.smooth >= 0.6 && f.green >= 0.7 && f.swing <= 0.025,
+  falling: (f) => f.floorAgeH <= 0.5 && f.ret4 < -0.1,
+};
+export const setupsOf = (f) => Object.keys(SETUPS).filter((k) => SETUPS[k](f));
