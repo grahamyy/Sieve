@@ -44,52 +44,65 @@ export function buyerFacts(buys, t) {
   };
 }
 
+// A wallet that only buys week-old coins looks good because those rarely crash within a day. So
+// every result is measured against the average buy in coins of the same age (hours since launch).
+const AGES = [0.33, 0.67, 1, 2, 6, 24, 72];
+const ageOf = (late) => AGES.filter((h) => late >= h).length;
+const blank = () => AGES.concat(0).map(() => ({ n: 20, net: -5, on: 20, own: 0 })); // a cautious start: -25% a buy
+
 export class WalletBook {
   constructor(file) {
-    Object.assign(this, { file, at: 0, coins: {}, own: [0, 0], lead: [0, 0], w: new Map() });
+    Object.assign(this, { file, at: 0, coins: {}, norm: blank(), w: new Map() });
+    if (!file) return;
     try {
       const d = JSON.parse(readFileSync(file, 'utf8'));
-      Object.assign(this, { at: d.at, coins: d.coins, own: d.own, lead: d.lead, w: new Map(Object.entries(d.w)) });
+      Object.assign(this, { at: d.at, coins: d.coins, norm: d.norm, w: new Map(Object.entries(d.w)) });
     } catch (e) { if (e.code !== 'ENOENT') console.error(`[wallets] cannot read the wallet book: ${e.message}`); }
   }
 
   get size() { return this.w.size; }
 
-  // The record of one wallet: how many coins, and how far its followers did above the average.
+  // One wallet's record: coins it finished (rn) and made on them (own), buys followed (rl) and made by followers (lead).
   of(a) {
-    const r = this.w.get(a), mo = this.own[1] ? this.own[0] / this.own[1] : 0, ml = this.lead[1] ? this.lead[0] / this.lead[1] : 0;
-    const [n = 0, own = 0, nl = 0, lead = 0, hit = 0] = r ?? [];
-    return { rn: n, own: (own + K * mo) / (n + K) - mo, rl: nl, lead: (lead + K * ml) / (nl + K) - ml, hits: hit };
+    const [n = 0, own = 0, nl = 0, lead = 0] = this.w.get(a) ?? [];
+    return { rn: n, own: own / (n + K), rl: nl, lead: lead / (nl + K) };
   }
 
-  // Adds a coin that is over: each buy with `roi` (what the wallet made) and `net` (what a follower made).
+  row(a) { let r = this.w.get(a); if (!r) this.w.set(a, r = [0, 0, 0, 0, 0]); return r; }
+  // The wallet is out of a coin, having made `roi`.
+  made(x) {
+    const r = this.row(x.a), b = this.norm[ageOf(x.late)], own = cap(x.roi);
+    r[0]++; r[1] += own - b.own / b.on; b.own += own; b.on++;
+  }
+  // A day after its buy: what a buyer just behind it made.
+  led(x) {
+    const r = this.row(x.a), b = this.norm[ageOf(x.late)], net = cap(x.net);
+    r[2]++; r[3] += net - b.net / b.n; r[4] = Math.max(r[4], x.start); b.net += net; b.n++;
+  }
+
+  // Adds a whole coin that is over.
   add(mint, buys, now) {
-    if (this.coins[mint]) return;
+    if (this.coins[mint]) return false;
     this.coins[mint] = now;
-    for (const x of buys) {
-      const r = this.w.get(x.a) ?? [0, 0, 0, 0, 0, 0];
-      if (Number.isFinite(x.roi)) { r[0]++; r[1] += cap(x.roi); this.own[0] += cap(x.roi); this.own[1]++; }
-      if (Number.isFinite(x.net)) { r[2]++; r[3] += cap(x.net); r[4] += x.good ? 1 : 0; this.lead[0] += cap(x.net); this.lead[1]++; }
-      r[5] = Math.max(r[5], x.start);
-      this.w.set(x.a, r);
-    }
+    for (const x of buys) { if (Number.isFinite(x.roi)) this.made(x); if (Number.isFinite(x.net)) this.led(x); }
     this.at = now;
+    return true;
   }
 
-  // The best wallets that have been active lately.
-  best(now, { least = 4, days = 21, max = 40 } = {}) {
-    return [...this.w].filter(([, r]) => r[2] >= least && now - r[5] < days * 86400)
-      .map(([address, r]) => ({ address, ...this.of(address), last: r[5] })).filter((x) => x.lead > 0.08).sort((a, b) => b.lead - a.lead).slice(0, max);
+  // The best wallets that have bought lately.
+  best(now, { least = 4, days = 30, max = 40 } = {}) {
+    return [...this.w].filter(([, r]) => r[2] >= least && now - r[4] < days * 86400)
+      .map(([address, r]) => ({ address, ...this.of(address), last: r[4] })).filter((x) => x.lead > 0.08).sort((a, b) => b.lead - a.lead).slice(0, max);
   }
 
   save(now) {
     // Wallets seen once, long ago, say nothing and are dropped.
-    for (const [a, r] of this.w) if (r[0] < 2 && r[2] < 2 && now - r[5] > 60 * 86400) this.w.delete(a);
+    for (const [a, r] of this.w) if (r[0] < 2 && r[2] < 2 && now - r[4] > 60 * 86400) this.w.delete(a);
     for (const [m, at] of Object.entries(this.coins)) if (now - at > 120 * 86400) delete this.coins[m];
     try {
       mkdirSync(dirname(this.file), { recursive: true });
-      const round = ([n, own, nl, lead, hit, last]) => [n, +own.toFixed(3), nl, +lead.toFixed(3), hit, last];
-      writeFileSync(`${this.file}.tmp`, JSON.stringify({ at: this.at, coins: this.coins, own: this.own, lead: this.lead, w: Object.fromEntries([...this.w].map(([a, r]) => [a, round(r)])) }));
+      const round = ([n, own, nl, lead, last]) => [n, +own.toFixed(3), nl, +lead.toFixed(3), last];
+      writeFileSync(`${this.file}.tmp`, JSON.stringify({ at: this.at, coins: this.coins, norm: this.norm, w: Object.fromEntries([...this.w].map(([a, r]) => [a, round(r)])) }));
       renameSync(`${this.file}.tmp`, this.file);
     } catch (e) { console.error(`[wallets] cannot save the wallet book: ${e.message}`); }
   }

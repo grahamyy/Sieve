@@ -81,6 +81,8 @@ export const CONFIG = {
     wallets: 120,
     backfill: 900,
     outcomes: 60,
+    trials: 300,
+    book: 1800,
   },
 };
 

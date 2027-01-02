@@ -6,6 +6,8 @@ import {
 import { socialOf } from './social.js';
 import { marketOf, alphaScore, alphaFacts, alphaPlan } from './alpha.js';
 import { cleanCandles, readChart } from './chartread.js';
+import { buysOf, buyerFacts, isProven } from './wallets.js';
+import { fetchHistory, outcome } from './history.js';
 import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 
 // The time frames the on-screen chart offers, in seconds per candle.
@@ -44,8 +46,8 @@ const marketCapOf = (info) => {
 };
 
 export class Scanner {
-  constructor({ api, dex, store, config, notify = async () => {}, tradeLog, study }) {
-    Object.assign(this, { api, dex, store, config, notify, tradeLog, study });
+  constructor({ api, dex, store, config, notify = async () => {}, tradeLog, study, book, trials }) {
+    Object.assign(this, { api, dex, store, config, notify, tradeLog, study, book, trials });
     this.trades = new Map();
     this.smartChecked = new Map();
     this.holdRead = new Map(); // coin -> when its smart-holder list was last read before a sold alert
@@ -66,7 +68,7 @@ export class Scanner {
     this.alphaCharts = new Map(); // coin -> { at, candles } for the Alpha score
     this.sweeps = {
       alpha: this.sweepAlpha, smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
-      wallets: this.sweepWallets, outcomes: this.sweepOutcomes, backfill: this.sweepBackfill,
+      wallets: this.sweepWallets, outcomes: this.sweepOutcomes, backfill: this.sweepBackfill, trials: this.sweepTrials, book: this.sweepBook,
     };
     if (tradeLog) {
       this.addTrades(tradeLog.read());
@@ -99,12 +101,21 @@ export class Scanner {
       this.keepHolds(mint, [...holders, ...traders]); // the holder row comes first, so it wins where a wallet is in both
     }
     const safeties = partial ? early : judge({ mint, info, security, listing: row, holders, traders });
-    const result = { at: nowSec(), mint, info, holders: slim(holders), traders: slim(traders), safeties, partial, social: socialOf(info, row, holders) };
+    const buyers = this.readBuyers(traders);
+    const result = { at: nowSec(), buyers, mint, info, holders: slim(holders), traders: slim(traders), safeties, partial, social: socialOf(info, row, holders) };
     this.cache.set(mint, result);
     this.verdicts[safeties[page].verdict] = (this.verdicts[safeties[page].verdict] || 0) + 1;
     if (this.cache.size > 300) this.cache.delete(this.cache.keys().next().value);
     for (const p of PAGES) if (safeties[p].verdict === 'reject') this.store.flagRug(mint, safeties[p].fails, p);
     return { ...result, safety: safeties[page] };
+  }
+
+  // What the wallets that bought a coin have been worth following in the past.
+  readBuyers(traders, now = nowSec()) {
+    if (!this.book?.size || !traders.length) return undefined;
+    const buys = buysOf(traders).map((x) => ({ ...x, ...this.book.of(x.a) }));
+    const proven = buys.filter((x) => isProven(x) && !x.end && x.buy >= 100);
+    return { ...buyerFacts(buys, now), proven: proven.length, known: buys.filter((x) => x.rl >= 2).length };
   }
 
   // Remembers why a coin was turned away, for the "Rejected" list on each screen.
@@ -143,7 +154,7 @@ export class Scanner {
       why,
       warnings: [...safety.warnings, ...social.flags],
       social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
-      facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, ...facts },
+      facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, proven: got.buyers?.proven, led: got.buyers?.leadHold ?? got.buyers?.led4, ...facts },
       ...extra,
     };
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
@@ -359,8 +370,16 @@ export class Scanner {
     return { listed: rows.length, checked: due.length, ...seen };
   }
 
+  // The wallets Sieve follows itself: those whose past buys did best for anyone just behind them.
+  followed() { return this.book ? this.book.best(nowSec()) : []; }
+
   async sweepWallets() {
-    await this.forEachCoin(this.store.data.wallets, async (w) => {
+    // A dozen at a time, the longest unread first, so this never crowds out the other scans.
+    this.walletRead ??= new Map();
+    const list = [...new Map([...this.followed(), ...this.store.data.wallets].map((w) => [w.address, w])).values()]
+      .sort((a, b) => (this.walletRead.get(a.address) ?? 0) - (this.walletRead.get(b.address) ?? 0)).slice(0, 12);
+    await this.forEachCoin(list, async (w) => {
+      this.walletRead.set(w.address, nowSec());
       const rows = await this.api.walletActivity(w.address);
       this.keep(rows.map((a) => ({
         transaction_hash: a.tx_hash,
@@ -481,6 +500,7 @@ export class Scanner {
       const q = quotes.get(mint);
       if (!q) continue;
       const m = marketOf(q, row, now);
+      if (m.liq >= 8000 && m.tx >= 20) this.tryOut(mint, q, m, now);
       const misses = [];
       const need = (ok, text) => { if (!ok) misses.push(text); };
       need(m.marketCap >= cfg.minMarketCap && m.marketCap <= cfg.maxMarketCap, `Market cap ${usd(m.marketCap)}`);
@@ -521,6 +541,47 @@ export class Scanner {
       })) passed++;
     });
     return { listed: rows.size, quoted: quotes.size, charted: scored.length, checked: best.length, passed };
+  }
+
+  // Every busy coin goes into the running test, picked or not.
+  tryOut(mint, q, m, now) {
+    if (!this.trials?.add(mint, q.price, { ...m, opened: q.openedAt }, now)) return;
+    this.unread ??= [];
+    this.unread.push(mint);
+  }
+
+  // For a few of those, taken as they come and not by how good they look, the buyers are read too.
+  async sweepTrials() {
+    if (!this.trials) return {};
+    const now = nowSec(), todo = (this.unread ?? []).filter((m) => now - (this.trials.open.get(m)?.at ?? 0) < 900);
+    this.unread = [];
+    await this.forEachCoin(todo.sort(() => Math.random() - 0.5).slice(0, 12), async (mint) => {
+      const b = this.readBuyers(await this.api.traders(mint));
+      if (b) this.trials.learn(mint, { ...b, read: 1 });
+    });
+    const open = [...this.trials.open.keys()];
+    const quotes = await this.dex.quotes(open);
+    for (const mint of open) this.trials.price(mint, quotes.get(mint)?.price, nowSec());
+    const settled = this.trials.settle(nowSec());
+    return { open: this.trials.open.size, done: this.trials.done.length, read: Math.min(12, todo.length), settled };
+  }
+
+  // Coins from the test that are over teach the wallet book: who bought, and what came next.
+  async sweepBook() {
+    if (!this.book || !this.trials) return {};
+    const now = nowSec(), age = 100 * 3600;
+    const due = this.trials.done.filter((t) => t.f.opened > 0 && now - t.at > age && !this.book.coins[t.m]).slice(-400).sort((a, b) => b.at - a.at).slice(0, 3);
+    await this.forEachCoin(due, async (t) => {
+      const c = await fetchHistory(this.api, t.m, t.f.opened - 2 * 3600, Math.min(now, Math.max(t.f.opened, t.at - 50 * 3600) + age));
+      const traders = await this.api.traders(t.m);
+      if (c.length < 6) { this.book.coins[t.m] = now; return; }
+      this.book.add(t.m, buysOf(traders).filter((x) => x.start >= c[0].t && x.start < now - 86400).map((x) => {
+        const y = outcome(c, x.start + 900);
+        return { ...x, late: (x.start - c[0].t) / 3600, roi: x.end || now - x.start > 72 * 3600 ? x.profit / x.buy : undefined, net: y?.net };
+      }), now);
+    });
+    if (due.length) this.book.save(now);
+    return { wallets: this.book.size, coins: Object.keys(this.book.coins).length, added: due.length };
   }
 
   // A day of 15-minute candles (GMGN sends 100 at most), kept for ten minutes so a coin is not fetched every sweep.
