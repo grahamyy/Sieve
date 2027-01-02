@@ -584,6 +584,8 @@ export class Scanner {
       else if (w.place < cfg.minScore) turnAway([`Winner score ${w.place} (min ${cfg.minScore})`, ...w.cons.slice(0, 2)], w.place >= cfg.minScore - 5);
       else scored.push({ ...x, w });
     }
+    // Every score of this round, best first, so the screen has something to say when nothing reaches the top tenth.
+    this.scores = { at: now, rows: running.map((x) => ({ mint: x.mint, symbol: String(x.row.symbol || x.mint.slice(0, 4)).slice(0, 24), marketCap: x.m.marketCap, place: this.rated.get(x.mint)?.w?.place })).filter((x) => x.place).sort((a, b) => b.place - a.place).slice(0, 10) };
     const best = scored.sort((a, b) => b.w.raw - a.w.raw).slice(0, ALPHA_CHECKS);
     let passed = 0;
     await this.forEachCoin(best, async ({ mint, row, q, m, w }) => {

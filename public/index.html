@@ -264,6 +264,14 @@ function renderTest() {
     ...t.notes.map((n) => el('p', 'meta', n))));
 }
 
+// The next best scores right now, each with what kept it off the list.
+function closest(rows, picks) {
+  return el('div', 'card', el('div', 'sym', picks ? 'Next best right now' : 'No pick right now. The closest:'), ...rows.map((x) => {
+    const why = state.rejects?.alpha?.find((r) => r.mint === x.mint), fail = why && why.stage !== 'score' ? why.reasons[0] : '';
+    return el('div', 'rej', el('b', '', `${x.place} `), anchor(x.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(x.mint)}`), el('span', 'meta', ` · ${usd(x.marketCap)}`), fail ? el('div', 'bad', fail) : null);
+  }));
+}
+
 const visitedAt = read0('sieveSeen', 0);
 const brokeLow = (s) => s.lane === 'retrace' && s.levels?.floor > 0 && s.lastPrice < s.levels.floor * 0.97;
 const crashed = (s) => s.entry > 0 && s.lastPrice > 0 && s.lastPrice < s.entry * 0.4;
@@ -642,6 +650,10 @@ function render() {
       if (group(x) >= 2 && (i === 0 || group(rows[i - 1]) < 2)) nodes.push(olderNote);
       nodes.push(card(x));
     }
+  }
+  if (tab === 'alpha' && state.scores?.rows.length && !filtering) {
+    const picks = new Set(state.signals.filter((x) => x.lane === 'alpha' && current(x)).map((x) => x.mint)), others = state.scores.rows.filter((x) => !picks.has(x.mint)).slice(0, 6);
+    if (others.length) nodes.splice(picks.size, 0, closest(others, picks.size));
   }
   const turned = tab === 'best' ? 0 : state.rejects?.[tab]?.length || 0;
   if (!$('list').hidden) {

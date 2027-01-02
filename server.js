@@ -170,6 +170,7 @@ async function handle(req, res) {
       followed: scanner.followed(),
       live: scanner.live?.status(),
       trials: scanner.trials.report(SIGNALS),
+      scores: scanner.scores,
       status: scanner.status,
       rejects: scanner.rejects,
       verdicts: scanner.verdicts,
