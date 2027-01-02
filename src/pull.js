@@ -49,8 +49,7 @@ export class Pull {
       this.add('sol.jsonl', k.map((x) => [toSec(num(x.time)), g5(num(x.close))]));
     }
     const have = new Set(lines(this.f('pools.jsonl')).map((x) => x.m + x.t));
-    this.infos().catch((e) => { this.last = `infos: ${e.message}`; });
-    await this.each('pools', this.rows.filter(([m, t]) => !have.has(m + t)), 2, async ([m, t]) => {
+    await this.each('pools', this.rows.filter(([m, t]) => !have.has(m + t)), 3, async ([m, t]) => {
       const k = await this.api.candles(m, '1h', t - 2 * HOUR, t + 97 * HOUR, 'low');
       this.add('pools.jsonl', { m, t, c: k.map((x) => [Math.round((toSec(num(x.time)) - t) / HOUR), g5(num(x.open)), g5(num(x.high)), g5(num(x.low)), g5(num(x.close)), Math.round(num(x.volume) ?? num(x.amount) ?? 0)]).sort((a, b) => a[0] - b[0]) });
     });
@@ -59,7 +58,7 @@ export class Pull {
   // What kind of pool the coins that are not from pump.fun have, and their supply.
   async infos() {
     const have = new Set(lines(this.f('info.jsonl')).map((x) => x.m)), seen = new Set();
-    const todo = this.rows.slice(0, 4500).map((r) => r[0]).filter((m, i) => !seen.has(m) && seen.add(m) && !have.has(m) && (!/pump$/.test(m) || i % 12 === 0));
+    const todo = this.rows.slice(0, 3200).map((r) => r[0]).filter((m, i) => !seen.has(m) && seen.add(m) && !have.has(m) && (!/pump$/.test(m) || i % 12 === 0));
     await this.each('infos', todo, 1, async (m) => this.add('info.jsonl', await this.info(m)));
   }
 
@@ -96,7 +95,7 @@ export class Pull {
       if (L.dev && !pick.includes(L.dev)) pick.push(L.dev);
       for (const a of pick) if (!done.has(m + a)) todo.push({ m, a, made: L.made, dev: a === L.dev ? 1 : 0 });
     }
-    await this.each('acts', todo.sort(() => Math.random() - 0.5), 2, async (x) => {
+    await this.each('acts', todo.sort(() => Math.random() - 0.5), 1, async (x) => {
       const rows = []; let cursor, pages = 0;
       for (; pages < 4; pages++) {
         const d = await this.api.request('GET', '/v1/user/wallet_activity', { query: { chain: 'sol', wallet_address: x.a, limit: 100, type: ['buy', 'sell'], ...(cursor && { cursor }) }, weight: 3, ...LOW });
@@ -116,6 +115,7 @@ export class Pull {
     this.coinsSeen = coins.size;
     const known = new Set(lines(this.f('tested.jsonl')).map((x) => x.m));
     await this.each('tested', [...coins.keys()].filter((m) => !known.has(m)).sort(() => Math.random() - 0.5), 2, async (m) => this.add('tested.jsonl', await this.info(m)));
+    await this.infos();
   }
 
   // A question, answered by the worker within the request.
