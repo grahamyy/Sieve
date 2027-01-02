@@ -16,6 +16,7 @@ import { TradeLog } from './src/tradelog.js';
 import { Winner, RULE } from './src/winner.js';
 import { TEST } from './src/winnertest.js';
 import { Study } from './src/study.js';
+import { Pull } from './src/pull.js';
 import { WalletBook } from './src/wallets.js';
 import { Trials } from './src/trials.js';
 import { LiveWallets } from './src/live.js';
@@ -56,6 +57,7 @@ const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
     book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials12.jsonl'), RULE), winner: new Winner(join(dirname(store.file), 'winnermodel.json')) })
   : null;
+const pull = scanner ? new Pull({ dir: join(dirname(store.file), 'lab'), api: scanner.api, rows: root('./lab/poolrows.csv') }) : null;
 // What the running test compares. Each is a plain yes or no about a coin when it was written down.
 const SIGNALS = [
   { name: 'Alpha score 90 and up', has: (f) => f.win >= 90 },
@@ -190,6 +192,11 @@ async function handle(req, res) {
     const got = scanner.study.summary((s) => (!zone || s.reclaim || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
+  if (get && pathname === '/api/lab') {
+    const file = searchParams.get('file');
+    if (!file) return send(res, 200, pull.status());
+    return send(res, 200, await pull.page(file, Number(searchParams.get('part')) || 0, Number(searchParams.get('from')) || 0, Number(searchParams.get('size')) || 44000), 'text/plain; charset=utf-8');
+  }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');
     const frame = searchParams.get('tf');
@@ -253,6 +260,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
+  setTimeout(() => pull.start(), 30_000);
   if (process.env.HELIUS_API_KEY) scanner.listen(new LiveWallets({ key: process.env.HELIUS_API_KEY.trim(), wallets: () => scanner.followed().map((w) => w.address), solUsd: () => scanner.solUsd(), onTrade: (t) => scanner.heard(t) }));
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);

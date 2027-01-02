@@ -24,7 +24,7 @@ export function makeApi() {
     host = process.env.GMGN_HOST;
   }
   // GMGN allows 5 a second. Counted at true cost, 4 stays clear of it; GMGN_RATE can only raise this.
-  const rate = Math.max(4, Number(process.env.GMGN_RATE) || 0);
+  const rate = Math.max(4.8, Number(process.env.GMGN_RATE) || 0);
   return new Gmgn({ apiKey, host, limiter: new Limiter(rate, Math.max(5, rate)) });
 }
 

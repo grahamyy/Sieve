@@ -19,6 +19,7 @@ export class Limiter {
     Object.assign(this, { rate, capacity, tokens: capacity, last: Date.now(), blockedUntil: 0 });
     this.urgent = [];
     this.normal = [];
+    this.low = []; // the backtest's requests: every other turn at most
     this.pumping = false;
     this.spent = []; // [time, weight] of the last moments
   }
@@ -26,19 +27,19 @@ export class Limiter {
   // `urgent` means someone is waiting on screen: it goes ahead of background scans.
   take(weight, urgent = false) {
     return new Promise((resolve) => {
-      (urgent ? this.urgent : this.normal).push({ weight, resolve });
+      (urgent === 'low' ? this.low : urgent ? this.urgent : this.normal).push({ weight, resolve });
       if (!this.pumping) this.pump();
     });
   }
 
   async pump() {
     this.pumping = true;
-    while (this.urgent.length || this.normal.length) {
+    while (this.urgent.length || this.normal.length || this.low.length) {
       const now = Date.now();
       if (now < this.blockedUntil) { await sleep(this.blockedUntil - now); continue; }
       this.tokens = Math.min(this.capacity, this.tokens + ((now - this.last) / 1000) * this.rate);
       this.last = now;
-      const queue = this.urgent.length ? this.urgent : this.normal;
+      const queue = this.urgent.length ? this.urgent : this.low.length && (!this.normal.length || this.turn) ? this.low : this.normal;
       const { weight, resolve } = queue[0];
       this.spent = this.spent.filter(([at]) => now - at < WINDOW_MS);
       const lately = this.spent.reduce((a, [, w]) => a + w, 0);
@@ -47,6 +48,7 @@ export class Limiter {
         this.spent.push([now, weight]);
         this.tokens -= weight;
         queue.shift();
+        if (queue !== this.urgent) this.turn = queue !== this.low;
         resolve();
       } else await sleep(Math.ceil(((weight - this.tokens) / this.rate) * 1000));
     }
