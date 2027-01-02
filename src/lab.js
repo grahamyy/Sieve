@@ -26,7 +26,7 @@ export class Lab {
 
   status() { return { past: this.a.size, of: this.sample.length, empty: [...this.a.values()].filter((c) => c.length < 300).length, smart: this.b.size, errors: this.errors, lastError: this.lastError }; }
 
-  async collect(gapMs = 1150, smartCoins = 300) {
+  async collect(gapMs = 1350, smartCoins = 300) {
     const smart = this.smartTodo(smartCoins);
     const jobs = [];
     const past = this.sample.filter((s) => !this.a.has(`${s.token_address}:${s.t}`));
@@ -43,8 +43,8 @@ export class Lab {
   }
 
   async fetchPast(s) {
-    const before = pack(await this.api.candles(s.token_address, '15m', s.t - 25 * HOUR, s.t - 1, true)).filter((k) => k[0] < s.t);
-    const after = pack(await this.api.candles(s.token_address, '15m', s.t, s.t + 24.5 * HOUR, true)).filter((k) => k[0] >= s.t);
+    const [was, next] = await Promise.all([this.api.candles(s.token_address, '15m', s.t - 25 * HOUR, s.t - 1, true), this.api.candles(s.token_address, '15m', s.t, s.t + 24.5 * HOUR, true)]);
+    const before = pack(was).filter((k) => k[0] < s.t), after = pack(next).filter((k) => k[0] >= s.t);
     const c = [...before, ...after];
     this.a.set(`${s.token_address}:${s.t}`, JSON.stringify(c));
     appendFileSync(this.fileA, `${JSON.stringify({ m: s.token_address, t: s.t, c })}\n`);
