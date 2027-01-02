@@ -203,12 +203,13 @@ async function handle(req, res) {
       const opt = { l2: Number(q('l2')) || 12, k: Number(q('k')) || 5 };
       const out = {}, cards = {};
       for (const [name, label] of Object.entries(labels)) {
-        const m = fitCard(sets[0], use, label, opt);
+        const off = q('market') ? (r) => r[name === 'good' ? 'mkGood' : 'mkCrash'] : () => 0;
+        const m = fitCard(sets[0], use, label, { ...opt, offset: off });
         cards[name] = m.card;
-        out[name] = { auc: sets.map((rows) => auc(rows, (r) => cardScore(m.card, r), label)), ...(q('show') ? m : {}) };
+        out[name] = { auc: sets.map((rows) => auc(rows, (r) => cardScore(m.card, r) + off(r), label)), ...(q('show') ? m : {}) };
       }
       const mix = Number(q('mix') ?? 1);
-      const total = (r) => cardScore(cards.good, r) - mix * cardScore(cards.crash, r);
+      const total = (r) => cardScore(cards.good, r) - mix * cardScore(cards.crash, r) + (q('market') ? r.mkGood - mix * r.mkCrash : 0);
       const ranked = sets.map((rows) => quantiles(rows.map((r) => ({ ...r, total: total(r) })), 'total', Number(q('bands')) || 5));
       return send(res, 200, { base: sets.map(stat), ...out, design: ranked[0], check: ranked[1] });
     }
