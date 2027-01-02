@@ -58,11 +58,11 @@ const scanner = key && !LOCKED
   : null;
 // What the running test compares. Each is a plain yes or no about a coin when it was written down.
 const SIGNALS = [
-  { name: 'Winner score 90 and up', has: (f) => f.win >= 90 },
-  { name: 'Winner score 50 to 89', has: (f) => f.win >= 50 && f.win < 90 },
-  { name: 'Winner score under 50', has: (f) => f.win < 50 },
+  { name: 'Alpha score 90 and up', has: (f) => f.win >= 90 },
+  { name: 'Alpha score 50 to 89', has: (f) => f.win >= 50 && f.win < 90 },
+  { name: 'Alpha score under 50', has: (f) => f.win < 50 },
   { name: 'Old Alpha score 80 and up', has: (f) => f.was >= 80 },
-  { name: 'A wallet worth following was in', has: (f) => f.proven >= 1 },
+  { name: 'A followed wallet was in', has: (f) => f.proven >= 1 },
   { name: 'Two or more were in', has: (f) => f.proven >= 2 },
 ];
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());

@@ -125,7 +125,7 @@
     <div class="card"><div class="sym">Alerts of the last day, newest first</div><div id="past" class="meta"></div></div>
     <div class="card">
       <div class="sym">Wallets Sieve follows</div>
-      <p class="meta">Picked by what happened to coins after they bought, over coins that are finished. Their own profit said nothing in testing.</p>
+      <p class="meta">Picked by what happened to finished coins after they bought. This helped in the first checks but not on the last test coins, so it is only a small part of the Alpha score.</p>
       <div id="followed" class="meta"></div>
     </div>
     <div class="card">
@@ -142,11 +142,11 @@
 const TABS = { alpha: 'Alpha', best: 'Best', smart: 'Smart', retrace: '.786', fresh: 'New', check: 'Check', score: 'Results' };
 const NAMES = { alpha: 'Alpha', smart: 'Smart buys', retrace: '.786 setup', fresh: 'New coins' };
 const ABOUT = {
-  alpha: 'Coins 3 hours to 3 days old whose chart and buyers look most like past winners, then put through your safety limits. Most picks still lose, so size for that.',
-  best: 'The strongest coins across all the scans right now. Winner picks first, then the best scores; a coin found by two scans moves up.',
+  alpha: 'Coins 3 hours to 3 days old that score in the best tenth on their chart and buyers, then pass your safety limits. In testing these won more often and crashed less than other coins, but 2 in 3 still missed the target.',
+  best: 'The strongest coins across all the scans right now. Top Alpha scores first, then each scan’s best; a coin found by two scans moves up.',
   smart: 'Coins that smart wallets bought and still hold.',
-  retrace: 'Coins that ran, pulled back into your fib zone on a normal or a log chart, and have stopped falling.',
-  fresh: 'New coins under your market cap limit with real trading behind them.',
+  retrace: 'Coins that ran, pulled back into your fib zone on a normal or a log chart, and have stopped falling. Coins from the wider range (.68 to .74, a log chart, or an older high) rank below the classic .786.',
+  fresh: 'New coins under your market cap limit with real trading behind them. The riskiest list: in testing 7 in 10 coins this young had halved 12 hours later, and nothing we tried could tell which.',
 };
 const $ = (id) => document.getElementById(id);
 let tab = 'alpha', state = null, offline = false, lastOk = 0;
@@ -297,7 +297,7 @@ function card(s, also = []) {
     s.exited ? el('span', 'tag sold', s.exitReason === 'cap' ? 'ABOVE YOUR MARKET CAP LIMIT' : 'SMART WALLETS SOLD') : null,
     brokeLow(s) ? el('span', 'tag sold', 'BROKE BELOW ITS LOW') : null,
     crashed(s) ? el('span', 'tag sold', 'DOWN 60%+ SINCE ALERT') : null,
-    s.win?.pick && (also.length || s.lane !== 'alpha') ? el('span', 'tag new', 'WINNER PICK') : null,
+    s.win?.pick && (also.length || s.lane !== 'alpha') ? el('span', 'tag new', 'TOP ALPHA SCORE') : null,
     s.result === 'target' ? el('span', 'tag new', 'HIT TARGET') : s.result === 'stop' ? el('span', 'tag sold', 'HIT STOP') : null,
     s.times > 1 ? el('span', 'tag', `alerted ${s.times} times`) : null,
   ].filter(Boolean);
@@ -495,7 +495,7 @@ const HINTS = {
   zoneLow: '0.786 means the price gave back 78.6% of its run. A coin counts if it is in the zone on a normal chart or on a log chart.',
   maxVolumeVsPeak: 'Last hour’s volume against the coin’s busiest hour.',
   minFloorAgeMin: 'How long since the coin last made a new low. Higher means it has stopped falling.',
-  minScore: 'Where a coin stands among the past coins the score learned from. 90 means it beat 90 in 100 of them. Lower it to see more coins, with fewer winners among them.',
+  minScore: 'Where a coin stands among the past coins the score learned from. 90 means it beat 90 in 100 of them. Lower it to see more coins, which did worse in testing.',
   minKols: 'Wallets GMGN labels as well-known traders or influencers.',
   maxSocialFlags: 'Such as a renamed or reused X account, or a copied logo.',
 };
@@ -626,7 +626,7 @@ function render() {
   if (!state) return;
   $('about').textContent = filtering ? '' : ABOUT[tab] || '';
   const now = Date.now() / 1000;
-  // Alpha cards from before the winner score are history, not picks.
+  // Alpha cards from before the new score are history, not picks.
   const current = (x) => !sunk(x) && !(x.lane === 'alpha' && !x.win) && !x.watching && now - x.lastSeen < 7200;
   let nodes = [];
   if (tab === 'best') {

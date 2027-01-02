@@ -149,9 +149,9 @@ export class Scanner {
     const f = last && opened > now - 98.5 * 3600 ? winnerFacts(recent, older, t, opened) : null;
     let w;
     if (!last || t - last.t > 2700) w = { no: 'No trades in the last 45 minutes' };
-    else if (!(opened > now - 98.5 * 3600) || f?.ageH > AGES.max) w = { no: 'Older than 3 days, where the winner score is not tested' };
-    else if (!f || f.ageH < AGES.min) w = { no: 'Too young for the winner score (it needs 3 hours of chart)' };
-    else if (f.vol1 < 1000 || f.mc < 15_000) w = { no: 'Too quiet for the winner score' };
+    else if (!(opened > now - 98.5 * 3600) || f?.ageH > AGES.max) w = { no: 'Older than 3 days, where the Alpha score is not tested' };
+    else if (!f || f.ageH < AGES.min) w = { no: 'Too young for the Alpha score (it needs 3 hours of chart)' };
+    else if (f.vol1 < 1000 || f.mc < 15_000) w = { no: 'Too quiet for the Alpha score' };
     else {
       const all = { ...f, ...(await this.buyersOf(mint)) }, got = this.winner.score(all);
       w = { ...got, ageH: f.ageH, ...this.winner.reasons(all, got.raw) };
@@ -202,8 +202,8 @@ export class Scanner {
       plan: planFor(price ?? priceOf(info)), // every screen's picks are judged by the same exit rule
       ...extra,
     };
-    if (sig.facts.proven > 0) sig.why = [...why, `${sig.facts.proven} wallet${sig.facts.proven === 1 ? '' : 's'} worth following ${sig.facts.proven === 1 ? 'is' : 'are'} in: past coins did better than usual after ${sig.facts.proven === 1 ? 'it' : 'they'} bought`];
-    if (sig.win && lane !== 'alpha') sig.why = [...sig.why, `Winner score ${sig.win.place} of 100${sig.win.pick ? ': in the best tenth' : ''}`];
+    if (sig.facts.proven > 0) sig.why = [...why, `${sig.facts.proven} wallet${sig.facts.proven === 1 ? '' : 's'} Sieve follows ${sig.facts.proven === 1 ? 'is' : 'are'} in: past coins did better than usual after ${sig.facts.proven === 1 ? 'it' : 'they'} bought`];
+    if (sig.win && lane !== 'alpha') sig.why = [...sig.why, `Alpha score ${sig.win.place} of 100${sig.win.pick ? ': in the best tenth' : ''}`];
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
     if (i >= 0) this.rejects[lane].splice(i, 1);
     // One card per coin for as long as its smart buys are on show.
@@ -523,7 +523,8 @@ export class Scanner {
         price: r.price,
         extra: { volume24h: num(row.volume), highVolume, levels: { high: r.high, low: r.low, fib: r.levelPrice, floor: r.floor, scale: r.scale } },
         facts: { retrace: r.retrace, deepest: r.deepest, zoneAt: r.zoneAt, multiple: r.multiple, volumeVsPeak: r.volumeVsPeak, volume24h: num(row.volume), sinceHigh: r.minutesSinceHigh, floorAge: r.floorAgeMin, smart },
-        strength: retraceStrength(r, cfg, { smart, highVolume, lowerHigh }),
+        // In testing the wider range did no better than any other coin, the classic setup a little better.
+        strength: retraceStrength(r, cfg, { smart, highVolume, lowerHigh }) - (r.scale === 'straight' && r.zoneAt >= 0.74 && r.minutesSinceHigh <= 2400 ? 0 : 12),
         why: [
           r.reclaim
             ? `Dipped to ${r.deepest.toFixed(3)} and is lifting, now at ${r.retrace.toFixed(3)} (fib on a ${r.scale === 'log' ? 'log' : 'normal'} chart)`
@@ -565,7 +566,7 @@ export class Scanner {
       misses.push(...obviousReject(row, cfg.safety));
       if (misses.length) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: misses }); continue; }
       // A pool can open days after its coin did, so this only rules out coins that are surely too old.
-      if (m.age > AGES.max) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: ['Older than 3 days, where the winner score is not tested'] }); continue; }
+      if (m.age > AGES.max) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: ['Older than 3 days, where the Alpha score is not tested'] }); continue; }
       running.push({ mint, row, q, m });
     }
     // The coins whose score is oldest go first. Three at a time: one by one they would queue behind every other screen.
@@ -581,7 +582,7 @@ export class Scanner {
       const chart = readChart(this.alphaCharts.get(x.mint)?.candles ?? [], Math.floor(now / 900) * 900);
       this.trials?.learn(x.mint, { win: w.place, was: chart ? alphaScore({ ...chart, ...x.m }).score : undefined }, undefined, now);
       if (w.ageH < cfg.minAgeH) turnAway([`Age ${w.ageH.toFixed(1)}h (min ${cfg.minAgeH}h)`]);
-      else if (w.place < cfg.minScore) turnAway([`Winner score ${w.place} (min ${cfg.minScore})`, ...w.cons.slice(0, 2)], w.place >= cfg.minScore - 5);
+      else if (w.place < cfg.minScore) turnAway([`Alpha score ${w.place} (min ${cfg.minScore})`, ...w.cons.slice(0, 2)], w.place >= cfg.minScore - 5);
       else scored.push({ ...x, w });
     }
     // Every score of this round, best first, so the screen has something to say when nothing reaches the top tenth.
