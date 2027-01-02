@@ -10,7 +10,10 @@ import { CONFIG } from '../config.js';
 import { num, toSec, nowSec, sleep } from './util.js';
 import { hourRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf } from './labfit.js';
 
-const WALLET_NAMES = ['seenW', 'new4', 'goodIn', 'goodHold', 'good4', 'good1', 'goodShare', 'own4', 'lead4', 'ownAll', 'leadAll', 'ownHold', 'knownShare', 'stay', 'badShare', 'badHold', 'newborn', 'sameFunder', 'smartTag', 'kolTag'];
+// Shares and averages only. Counts would leak: the list holds a coin's biggest 100 buyers of all time, so
+// few of them in yet means more big buyers were still to come.
+const WALLET_NAMES = ['goodShare', 'good4Share', 'own4', 'lead4', 'led4', 'ownAll', 'leadAll', 'leadHold', 'ownHold', 'stay', 'badShare'];
+const LEAKS = ['seenW', 'new4', 'goodIn', 'goodHold', 'good4', 'good1', 'knownShare', 'badHold', 'newborn', 'sameFunder', 'smartTag', 'kolTag', 'leadBest'];
 const HOUR = 3600, SPAN = 100 * HOUR;
 const g5 = (x) => Number(x.toPrecision(5));
 const g4 = (x) => (Number.isFinite(x) ? Number(x.toPrecision(4)) : null);
@@ -101,13 +104,13 @@ export class Lab {
       if (c.length < 12) continue;
       const hours = [];
       for (const k of c) { const t = Math.floor(k.time / HOUR) * HOUR; let h = hours[hours.length - 1]; if (h?.time !== t) hours.push(h = { time: t, open: k.open, high: k.high, low: k.low, close: k.close, volume: 0 }); h.high = Math.max(h.high, k.high); h.low = Math.min(h.low, k.low); h.close = k.close; h.volume += k.volume; }
-      for (let t = Math.ceil((c[0].time + 3 * HOUR) / HOUR) * HOUR; t + 24 * HOUR <= s.launch + SPAN; t += HOUR) {
+      for (let t = Math.ceil(Math.max(c[0].time + 3 * HOUR, s.seen) / HOUR) * HOUR; t + 24 * HOUR <= s.launch + SPAN; t += HOUR) {
         const recent = c.filter((k) => k.time + 900 <= t && k.time > t - 25 * HOUR);
         if (recent.length < 8 || t - recent[recent.length - 1].time > 2700) continue;
         const day = recent.reduce((a, k) => a + k.volume, 0), mc = recent[recent.length - 1].close * 1e9;
         if (day < 5000 || mc < 30_000 || mc > 5e6) continue;
         const a = oldRetrace(recent, old, t), b = analyzeRetrace(joinCandles(hours.filter((h) => h.time + HOUR <= t), recent), now, t);
-        rows.push({ mint: s.m, t, set: setOf(s), mc, day, hourUsd: b?.lastHour, liq: s.liq, old: a?.ok ? 1 : 0, new: b?.ok ? 1 : 0, log: b?.ok && b.scale === 'log' ? 1 : 0, retrace: b?.retrace, multiple: b?.multiple, highH: b ? b.minutesSinceHigh / 60 : undefined, floorH: b ? b.floorAgeMin / 60 : undefined, volPeak: b?.volumeVsPeak, higherLow: b?.higherLow ? 1 : 0, reclaim: b?.reclaim ? 1 : 0, ageH: (t - c[0].time) / HOUR });
+        rows.push({ mint: s.m, t, set: setOf(s), mc, day, hourUsd: b?.lastHour, old: a?.ok ? 1 : 0, new: b?.ok ? 1 : 0, log: b?.ok && b.scale === 'log' ? 1 : 0, retrace: b?.retrace, multiple: b?.multiple, highH: b ? b.minutesSinceHigh / 60 : undefined, floorH: b ? b.floorAgeMin / 60 : undefined, volPeak: b?.volumeVsPeak, higherLow: b?.higherLow ? 1 : 0, reclaim: b?.reclaim ? 1 : 0, ageH: (t - c[0].time) / HOUR });
       }
       if (++n % 10 === 9) await sleep(1);
     }
@@ -124,7 +127,7 @@ export class Lab {
     const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t, rule) });
     const train = rows.filter((r) => on.includes(r.set) && keep(r)).map(mark).filter((r) => r.y), held = rows.filter((r) => test.includes(r.set) && keep(r)).map(mark).filter((r) => r.y);
     const drop = (q.get('drop') || '').split(','), only = q.get('only')?.split(',');
-    const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
+    const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !LEAKS.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
     const aim = q.get('aim') || 'net', target = aim === 'good' ? (r) => r.y.good : aim === 'up' ? (r) => Math.log1p(Math.min(r.y.up, 9)) : aim === 'hold' ? (r) => Math.max(-1, Math.min(3, r.y.fEnd)) : (r) => r.y.net;
     const model = await grow(train, use, target, { trees: +(q.get('trees') || 120), depth: +(q.get('depth') || 3), l2: +(q.get('l2') || 20), minCoins: +(q.get('min') || 40), seed: +(q.get('seed') || 11), pause: () => sleep(1) });
     delete model.fitted;

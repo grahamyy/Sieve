@@ -57,7 +57,8 @@ export function hourRows(s, coin) {
   const c = unpack(coin.c), rows = [];
   if (c.length < 12) return rows;
   const end = s.launch + 100 * HOUR;
-  for (let t = Math.ceil((c[0].t + 3 * HOUR) / HOUR) * HOUR; t + 24 * HOUR <= end; t += HOUR) {
+  // Hours before the data set recorded the coin are left out: it is only listed because it lived that long.
+  for (let t = Math.ceil(Math.max(c[0].t + 3 * HOUR, s.seen) / HOUR) * HOUR; t + 24 * HOUR <= end; t += HOUR) {
     const seen = c.filter((k) => k.t + BAR <= t);
     const last = seen[seen.length - 1];
     if (!last) continue;
@@ -66,7 +67,7 @@ export function hourRows(s, coin) {
     if (t - last.t > 3 * BAR || hourUsd < 1000 || mc < 15_000) continue; // quiet or already dead: no screen lists it
     const f = readChart(c, t), p = pullback(c, t);
     if (!f || !p) continue;
-    rows.push({ mint: s.m, t, set: setOf(s), ageH: (t - c[0].t) / HOUR, mc, liq: s.liq, hourUsd, ...f, ...p });
+    rows.push({ mint: s.m, t, set: setOf(s), ageH: (t - c[0].t) / HOUR, mc, hourUsd, ...f, ...p });
   }
   return rows;
 }
@@ -110,7 +111,7 @@ export function trades(sample, coins) {
       const [a, type, start, end, last, buy, sell, buys, sells, , , profit] = w;
       if (type || !(start > 0) || !(buy >= 50) || !Number.isFinite(profit)) continue;
       const tags = String(w[13]).split('|').map((t) => t.replace('~', ''));
-      out.push({ a, mint: s.m, set: setOf(s), start, end: end > start ? end : 0, over: end > start ? end : start + 72 * HOUR, buy, sell, buys, sells, roi: profit / buy, profit, bad: tags.some((t) => BAD.includes(t)) ? 1 : 0, smart: tags.includes('smart_degen') ? 1 : 0, kol: tags.includes('renowned') || tags.includes('kol') ? 1 : 0, late: (start - open) / HOUR, heldH: ((end > start ? end : Math.max(last, start)) - start) / HOUR, funder: w[15], born: w[14] > open - 2 * HOUR ? 1 : 0 });
+      out.push({ a, mint: s.m, set: setOf(s), start, end: end > start ? end : 0, over: end > start ? end : start + 72 * HOUR, buy, sell, buys, sells, roi: profit / buy, profit, bad: tags.some((t) => BAD.includes(t)) ? 1 : 0, known: start >= s.seen ? 1 : 0, smart: tags.includes('smart_degen') ? 1 : 0, kol: tags.includes('renowned') || tags.includes('kol') ? 1 : 0, late: (start - open) / HOUR, heldH: ((end > start ? end : Math.max(last, start)) - start) / HOUR, funder: w[15], born: w[14] > open - 2 * HOUR ? 1 : 0 });
     }
   }
   return out;
@@ -154,7 +155,7 @@ export function walk(all, charts, { k = 5, rule } = {}) {
 }
 
 // What the wallets in a coin looked like at each hour, from buys made by then.
-export function addWallets(rows, evs, { good = (x) => x.rn >= 3 && x.own > 0.1 && !x.bad } = {}) {
+export function addWallets(rows, evs, { good = (x) => x.rl >= 3 && x.lead > 0.08 && !x.bad } = {}) {
   const by = new Map();
   for (const x of evs) { if (!by.has(x.mint)) by.set(x.mint, []); by.get(x.mint).push(x); }
   for (const r of rows) {
@@ -165,6 +166,11 @@ export function addWallets(rows, evs, { good = (x) => x.rn >= 3 && x.own > 0.1 &
     r.seenW = inn.length; r.new4 = w4.length;
     r.goodIn = g.length; r.goodHold = g.filter(holds).length; r.good4 = w4.filter(good).length; r.good1 = since(1).filter(good).length;
     r.goodShare = known.length >= 5 ? g.length / known.length : undefined;
+    const led = inn.filter((x) => x.rl >= 2 && !x.bad), led4 = led.filter((x) => x.start > r.t - 4 * HOUR);
+    r.good4Share = k4.length >= 3 ? k4.filter(good).length / k4.length : undefined;
+    r.leadBest = led.length >= 5 ? led.map((x) => x.lead).sort((a, b) => b - a)[2] : undefined;
+    r.leadHold = led.filter(holds).length >= 3 ? mean(led.filter(holds).map((x) => x.lead)) : undefined;
+    r.led4 = led4.length >= 2 ? mean(led4.map((x) => x.lead)) : undefined;
     r.own4 = k4.length >= 3 ? mean(k4.map((x) => x.own)) : undefined; r.lead4 = k4.length >= 3 ? mean(k4.map((x) => x.lead)) : undefined;
     r.ownAll = known.length >= 5 ? mean(known.map((x) => x.own)) : undefined; r.leadAll = known.length >= 5 ? mean(known.map((x) => x.lead)) : undefined;
     r.ownHold = known.filter(holds).length >= 3 ? mean(known.filter(holds).map((x) => x.own)) : undefined;
