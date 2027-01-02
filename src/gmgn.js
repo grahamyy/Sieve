@@ -184,10 +184,11 @@ export class Gmgn {
     return d?.list ?? [];
   }
 
-  async traders(address, orderBy = 'buy_volume_cur') {
+  async traders(address, orderBy = 'buy_volume_cur', urgent = false) {
     const d = await this.request('GET', '/v1/market/token_top_traders', {
       query: { chain: CHAIN, address, limit: 100, order_by: orderBy, direction: 'desc' },
       weight: 5,
+      urgent,
     });
     return d?.list ?? [];
   }

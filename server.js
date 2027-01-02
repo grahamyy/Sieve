@@ -180,6 +180,7 @@ async function handle(req, res) {
   if (get && pathname === '/api/lab') {
     const probe = searchParams.get('probe');
     if (probe) { const x = [...lab.coins].slice(Number(probe), Number(probe) + 3); return send(res, 200, x.map(([m, v]) => ({ m, of: lab.by.get(m), n: v.c.length / 6, first: [...v.c.slice(0, 12)], w: v.w.slice(0, 12) }))); }
+    if (searchParams.get('of')) return send(res, 200, await lab.ask(searchParams));
     return send(res, 200, lab.status());
   }
   if (get && pathname === '/api/chart') {
