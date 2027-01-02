@@ -568,3 +568,17 @@ test('rejected coins are remembered with the limit they failed', async (t) => {
   assert.equal(scanner.cache.get(MINTS.bundled).partial, true, 'failed on the cheap answers, so the expensive ones were not asked');
   assert.ok(!fake.seen.some((r) => r.path === '/v1/market/token_top_holders' && r.query.get('address') === MINTS.bundled && !r.query.get('tag')));
 });
+
+test('retrace: the coin it missed is caught, from hourly candles and on a log chart', async () => {
+  const { hourly, recent } = await import('./ainn.js');
+  const { joinCandles } = await import('../src/lanes.js');
+  const at = (t, cfg = CONFIG.retrace) => analyzeRetrace(joinCandles(hourly, recent.filter((k) => k.time + 900 <= t)), cfg, t);
+  const low = at(1798833600); // Jan 1, 20:00 UTC, three hours after its low
+  assert.ok(Math.abs(low.multiple - 8.3) < 0.1, 'the run starts at the last swing low, not at launch');
+  assert.ok(low.ok && low.scale === 'log' && Math.abs(low.deepest - 0.687) < 0.002, JSON.stringify(low));
+  // With only the last 25 hours, as before, its high is out of sight.
+  const t = 1798833600, blind = analyzeRetrace([...hourly.filter((k) => k.time > t - 25 * 3600 && k.time + 3600 <= recent[0].time), ...recent.filter((k) => k.time + 900 <= t)], CONFIG.retrace, t);
+  assert.ok(!blind.ok);
+  // A zone that starts at .74 on both scales would only have seen it on the normal chart.
+  assert.notEqual(at(1798833600, { ...CONFIG.retrace, zoneLow: 0.74 }).scale, 'log');
+});

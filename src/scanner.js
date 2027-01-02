@@ -1,7 +1,7 @@
 import { assess, obviousReject } from './safety.js';
 import { PAGES } from '../config.js';
 import {
-  smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
+  smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, joinCandles, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
 } from './lanes.js';
 import { socialOf } from './social.js';
 import { marketOf, alphaScore, alphaFacts, alphaPlan } from './alpha.js';
@@ -62,6 +62,7 @@ export class Scanner {
     this.refreshing = {};
     this.ranAt = {};
     this.charts = new Map();
+    this.hourly = new Map(); // coin -> { at, rows } of hourly candles for the .786 screen
     this.alphaCharts = new Map(); // coin -> { at, candles } for the Alpha score
     this.sweeps = {
       alpha: this.sweepAlpha, smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
@@ -377,8 +378,16 @@ export class Scanner {
   async retraceFor(mint) {
     const cfg = this.config.retrace;
     const now = nowSec();
-    const candles = await this.api.candles(mint, cfg.resolution, now - cfg.lookbackHours * 3600, now);
-    this.study?.add(mint, candles, cfg);
+    const recent = await this.api.candles(mint, cfg.resolution, now - 25 * 3600, now);
+    this.study?.add(mint, recent, cfg);
+    // The days before change little, so the hourly candles are kept for an hour.
+    let older = this.hourly.get(mint);
+    if (recent.length && !(older && now - older.at < 3600)) {
+      older = { at: now, rows: await this.api.candles(mint, '1h', now - cfg.lookbackHours * 3600, now) };
+      this.hourly.set(mint, older);
+      if (this.hourly.size > 400) this.hourly.delete(this.hourly.keys().next().value);
+    }
+    const candles = recent.length ? joinCandles(older.rows, recent) : recent;
     if (candles.length && !this.sampledCandle) {
       this.sampledCandle = true; // one line, to confirm which field is the USD volume
       const k = candles[candles.length - 1];
@@ -413,7 +422,8 @@ export class Scanner {
     // A coin too close to its all-time high cannot be anywhere near the zone, so its
     // candles are not asked for.
     // The least a coin must have fallen from its high to reach the zone, from your settings.
-    const reach = 1 - Math.max(0, cfg.zoneLow - 0.12) * (1 - 1 / Math.max(1.01, cfg.minPumpMultiple));
+    const near = Math.max(0, cfg.zoneLow - 0.12), ran = Math.max(1.01, cfg.minPumpMultiple);
+    const reach = Math.max(1 - near * (1 - 1 / ran), (1 / ran) ** near);
     const tooHigh = (r) => num(r.history_highest_market_cap) > 0 && num(r.market_cap) > reach * num(r.history_highest_market_cap);
     const rows = all.filter((r) => {
       if (!isMint(r.address) || !retraceCandidate(r, cfg) || !due(r)) return false;
@@ -443,9 +453,9 @@ export class Scanner {
         strength: retraceStrength(r, cfg, { smart, highVolume, lowerHigh }),
         why: [
           r.reclaim
-            ? `Dipped to ${r.deepest.toFixed(3)} and is lifting, now at ${r.retrace.toFixed(3)} (target ${cfg.level})`
-            : `Retraced ${r.retrace.toFixed(3)} from the high (target ${cfg.level})`,
-          `Ran ${r.multiple.toFixed(1)}x, peaked ${r.minutesSinceHigh} min ago, down ${pct(1 - r.price / r.high)} from the high`,
+            ? `Dipped to ${r.deepest.toFixed(3)} and is lifting, now at ${r.retrace.toFixed(3)} (fib on a ${r.scale === 'log' ? 'log' : 'normal'} chart)`
+            : `Pulled back to ${r.retrace.toFixed(3)} of its run (fib on a ${r.scale === 'log' ? 'log' : 'normal'} chart)`,
+          `Ran ${r.multiple.toFixed(1)}x, peaked ${r.minutesSinceHigh >= 180 ? `${Math.round(r.minutesSinceHigh / 60)} hours` : `${r.minutesSinceHigh} min`} ago, down ${pct(1 - r.price / r.high)} from the high`,
           `Low has held for ${r.floorAgeMin} min${r.higherLow ? ', making higher lows' : ''}`,
           `Volume cooled to ${pct(r.volumeVsPeak)} of its busiest hour; ${usd(num(row.volume))} in 24h${smart ? `; ${smart} smart wallet${smart === 1 ? '' : 's'} in` : ''}`,
           ...(lowerHigh ? [`This run topped out well below the coin's all-time high of ${usd(ath)}`] : []),
