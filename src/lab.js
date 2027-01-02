@@ -120,7 +120,7 @@ export class Lab {
     if ([...on, ...test].includes(2) && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');
     const lag = +(q.get('lag') || 0), mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t + lag, rule) });
     const train = rows.filter((r) => on.includes(r.set) && keep(r)).map(mark).filter((r) => r.y), held = rows.filter((r) => test.includes(r.set) && keep(r)).map(mark).filter((r) => r.y);
-    const drop = (q.get('drop') || '').split(','), only = q.get('only')?.split(',');
+    const drop = ['alphaWas', ...(q.get('drop') || '').split(',')], only = q.get('only')?.split(',');
     const use = names(train).concat(WALLET_NAMES).filter((n, i, a) => a.indexOf(n) === i && !drop.includes(n) && !(drop.includes('wallets') && WALLET_NAMES.includes(n)) && (!only || only.includes(n)));
     const aim = q.get('aim') || 'net', target = aim === 'good' ? (r) => r.y.good : aim === 'up' ? (r) => Math.log1p(Math.min(r.y.up, 9)) : aim === 'hold' ? (r) => Math.max(-1, Math.min(3, r.y.fEnd)) : (r) => r.y.net;
     const model = await grow(train, use, target, { trees: +(q.get('trees') || 120), depth: +(q.get('depth') || 3), l2: +(q.get('l2') || 20), minCoins: +(q.get('min') || 40), seed: +(q.get('seed') || 11), pause: () => sleep(1) });
@@ -172,11 +172,13 @@ export class Lab {
     const keep = parseFilter(q.get('filter'));
     let got = (kind === 'buys' ? evs : kind === 'pulls' ? await this.pulls(q) : kind === 'young' ? young : kind === 'win' ? win : rows).filter((r) => sets.includes(r.set) && keep(r));
     const lag = +(q.get('lag') || 0);
+    // &best=NAME&share=0.1 keeps the hours in the top share of a number.
+    if (q.get('best')) { const n = q.get('best'), v = got.map((r) => r[n]).filter(Number.isFinite).sort((a, b) => b - a), at = v[Math.floor(v.length * +(q.get('share') || 0.1))]; got = got.filter((r) => r[n] >= at); }
     const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), kind === 'buys' ? r.start + 900 + lag : r.t + lag, rule) });
     got = got.filter((r) => charts.has(r.mint));
     if (q.get('first')) got = kind === 'buys' ? firstOnly(got.map((r) => ({ ...r, t: r.start }))) : firstOnly(got);
     got = got.map(mark).filter((r) => r.y);
-    const by = q.get('by'), out = { coins: this.built.coins, all: got.length ? stat(got) : null };
+    const by = q.get('by'), out = { coins: this.built.coins, all: got.length ? { ...stat(got), sure: spread(got), sureHit: spread(got, (r) => r.y.good) } : null };
     if (by === 'all') out.by = Object.fromEntries(names(got).map((n) => [n, [auc(got, (r) => r[n], (r) => r.y.good), auc(got, (r) => r[n], (r) => r.y.fEnd <= -0.5), ...buckets(got, n, null, 4).map((b) => [b.from, b.n, b.good, b.half, b.net])]]));
     else if (by) out.by = Object.fromEntries(by.split(',').map((n) => [n, buckets(got, n, q.get('cuts')?.split(',').map(Number), +(q.get('k') || 5))]));
     return out;

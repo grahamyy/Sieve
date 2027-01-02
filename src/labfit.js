@@ -4,6 +4,7 @@ import { readChart } from './chartread.js';
 import { buyerFacts, WalletBook } from './wallets.js';
 import { outcome } from './history.js';
 import { winnerFacts } from './winner.js';
+import { alphaScore } from './alpha.js';
 export { outcome };
 
 const HOUR = 3600, BAR = 900;
@@ -69,7 +70,8 @@ export function winnerRows(s, coin) {
     if (!last || t - last.t > 3 * BAR || last.c * 1e9 < 15_000) continue;
     const f = winnerFacts(recent, hours, t, c[0].t);
     if (!f || f.vol1 < 1000) continue;
-    rows.push({ mint: s.m, t, set: setOf(s), ...f });
+    // The Alpha score as it was, from the numbers a chart can give, to compare with.
+    rows.push({ mint: s.m, t, set: setOf(s), ...f, alphaWas: alphaScore({ ...f, age: f.ageH, vol24usd: f.vol24, ch1: f.ret1, ch24: f.ret24 }).raw });
   }
   return rows;
 }
