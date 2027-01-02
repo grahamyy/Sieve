@@ -175,6 +175,10 @@ async function handle(req, res) {
   // The backtest's numbers. set 0 = design, 1 = check, 2 = final test (looked at once).
   if (get && lab && pathname === '/api/lab') {
     const q = (k) => searchParams.get(k);
+    if (q('fields')) { // what GMGN sends for one coin: needed to match live numbers to tested ones
+      const row = [...scanner.listings.values()].sort((a, b) => (b.volume || 0) - (a.volume || 0))[Number(q('fields')) || 0];
+      return send(res, 200, { row, info: await scanner.api.info(row.address) });
+    }
     if (!q('from')) return send(res, 200, { ...lab.status(), memMb: Math.round(process.memoryUsage().rss / 1e6) });
     if (!allowed('lab', 200, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
     const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
