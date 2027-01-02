@@ -15,6 +15,7 @@ import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
 import { SETUPS } from './src/chartread.js';
 import { MODEL } from './src/alphamodel.js';
+import { alphaScore } from './src/alpha.js';
 import { Study } from './src/study.js';
 import { Lab, stat, quantiles, featureNames, parseFilter, fitCard, cardScore, auc } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
@@ -195,6 +196,16 @@ async function handle(req, res) {
     if (!allowed('lab', 400, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
     const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
     const rows = (q('from') === 'smart' ? lab.rowsSmart(rule) : lab.rowsPast(q('set') === null ? 0 : Number(q('set')), rule)).filter(parseFilter(q('f')));
+    if (q('final')) { // the live scorecard itself, run over past coins
+      const rows = lab.rowsPast(Number(q('final')), rule).map((r) => ({ ...r, score: alphaScore(r).score }));
+      const at = (lo, hi) => stat(rows.filter((r) => r.score >= lo && r.score < hi));
+      return send(res, 200, {
+        all: stat(rows), auc: { good: auc(rows, (r) => r.score, (r) => r.y.good), crash: auc(rows, (r) => -r.score, (r) => (r.y.fEnd <= -0.5 ? 1 : 0)) },
+        bands: [[1, 20], [20, 40], [40, 60], [60, 70], [70, 80], [80, 90], [90, 101]].map(([a, b]) => [a, ...at(a, b)]),
+        over: [50, 60, 70, 75, 80, 85, 90].map((a) => [a, ...at(a, 101)]),
+        others: { ...Object.fromEntries(Object.entries(SETUPS).map(([k, is]) => [k, stat(rows.filter(is))])), busiest: stat([...rows].sort((a, b) => b.turnover * b.liq - a.turnover * a.liq).slice(0, Math.floor(rows.length / 5))), gainers: stat([...rows].sort((a, b) => (b.ch24 ?? -9) - (a.ch24 ?? -9)).slice(0, Math.floor(rows.length / 5))), oldest: stat([...rows].sort((a, b) => b.age - a.age).slice(0, Math.floor(rows.length / 5))) },
+      });
+    }
     if (q('fit')) { // learn on set 0, show how it does on set 0 and set 1
       const keep = parseFilter(q('f'));
       const sets = [0, 1].map((s) => lab.rowsPast(s, rule).filter(keep));

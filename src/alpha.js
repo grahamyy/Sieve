@@ -15,6 +15,8 @@ export function marketOf(q, row, now) {
     tx,
     buyShare: tx > 0 ? q.h1.buys / tx : undefined,
     ticket: tx > 0 ? q.h24.usd / 24 / tx : undefined,
+    ch1: q.h1.change === undefined ? undefined : q.h1.change / 100,
+    ch24: q.h24.change === undefined ? undefined : q.h24.change / 100,
     holders: Number(row?.holder_count) || undefined,
     marketCap: q.marketCap,
     smart: Number(row?.smart_degen_count) || 0,
@@ -34,14 +36,18 @@ const place = (x, scale) => {
   return Math.round(Math.min(99, Math.max(1, ((i - (i ? 1 : 0) + part) / (scale.length - 1)) * 100)));
 };
 
+// Market points (fitted on thousands of coins) plus chart points (fitted on top of them).
+// Each side counts for a 50% rise, and against a halving.
 export function alphaScore(f, model = MODEL) {
-  const good = pointsOf(model.cards.good, f), crash = pointsOf(model.cards.crash, f);
-  const names = [...new Set([...Object.keys(good), ...Object.keys(crash)])];
-  const by = Object.fromEntries(names.map((n) => [n, (good[n] ?? 0) - model.mix * (crash[n] ?? 0)]));
-  const raw = names.reduce((a, n) => a + by[n], 0);
+  const by = {};
+  for (const part of [model.market, model.chart]) {
+    for (const [side, sign] of [['good', 1], ['crash', -model.mix]]) {
+      for (const [name, pts] of Object.entries(pointsOf(part[side], f))) by[name] = (by[name] ?? 0) + sign * pts;
+    }
+  }
+  const raw = Object.values(by).reduce((a, v) => a + v, 0);
   const score = place(raw, model.scale);
-  const band = [...model.bands].reverse().find((b) => score >= b.from);
-  return { raw, score, band, by, crashPoints: names.reduce((a, n) => a + (crash[n] ?? 0), 0) };
+  return { raw, score, band: [...model.bands].reverse().find((b) => score >= b.from), by };
 }
 
 // The rule the score was tested with: sell at the target, at the stop, or when time is up.
@@ -69,6 +75,8 @@ const WORDS = {
   sinceHighH: (f) => `Its high was ${hours(f.sinceHighH)} ago`,
   floorAgeH: (f) => `Its low has held for ${hours(f.floorAgeH)}`,
   bounce: (f) => `${p0(f.bounce)} off its low`,
+  ch1: (f) => `${move(f.ch1)} in the last hour`,
+  ch24: (f) => `${move(f.ch24)} over 24 hours`,
   ret1: (f) => `${move(f.ret1)} in the last hour`,
   ret4: (f) => `${move(f.ret4)} over 4 hours`,
   ret12: (f) => `${move(f.ret12)} over 12 hours`,
@@ -101,7 +109,7 @@ export const SETUP_NAMES = {
 // The strongest points for and against, and the chart setup if one is on.
 export function alphaFacts(f, a) {
   const rows = Object.entries(a.by).filter(([n, v]) => WORDS[n] && Number.isFinite(f[n]) && Math.abs(v) >= 0.08).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]));
-  const say = (list) => list.map(([n]) => WORDS[n](f));
+  const say = (list) => [...new Set(list.map(([n]) => WORDS[n](f)))];
   const key = Object.keys(SETUP_NAMES).find((k) => SETUPS[k](f));
   return { pros: say(rows.filter(([, v]) => v > 0)).slice(0, 4), cons: say(rows.filter(([, v]) => v < 0)).slice(0, 3), setup: key ? { key, name: SETUP_NAMES[key] } : undefined };
 }

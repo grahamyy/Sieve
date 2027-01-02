@@ -36,7 +36,7 @@ test('the exit rule: target, stop, a crash through the stop, and a tie counted a
 });
 
 test('the score is the sum of the card, and its reasons match its signs', () => {
-  const model = { cards: { good: [['age', [24], [-0.5, 0.5]]], crash: [['turnover', [5], [-0.4, 0.6]]] }, mix: 1, scale: [-1, 0, 1], bands: [{ from: 1, n: 1 }] };
+  const model = { market: { good: [['age', [24], [-0.5, 0.3]]], crash: [['turnover', [5], [-0.4, 0.6]]] }, chart: { good: [['age', [24], [0, 0.2]]], crash: [] }, mix: 1, scale: [-1, 0, 1], bands: [{ from: 1, n: 1 }] };
   const old = alphaScore({ age: 100, turnover: 1 }, model), hot = alphaScore({ age: 2, turnover: 9 }, model);
   assert.ok(Math.abs(old.raw - 0.9) < 1e-9 && Math.abs(hot.raw + 1.1) < 1e-9);
   assert.ok(old.score > hot.score);
