@@ -26,7 +26,7 @@ export class Lab {
 
   status() { return { past: this.a.size, of: this.sample.length, empty: [...this.a.values()].filter((c) => c.length < 300).length, smart: this.b.size, errors: this.errors, lastError: this.lastError }; }
 
-  async collect(gapMs = 1350, smartCoins = 300) {
+  async collect(gapMs = 1800, smartCoins = 300) {
     const smart = this.smartTodo(smartCoins);
     const jobs = [];
     const past = this.sample.filter((s) => !this.a.has(`${s.token_address}:${s.t}`));

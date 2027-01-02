@@ -7,10 +7,12 @@ dns.setDefaultResultOrder('ipv4first'); // GMGN rejects IPv6
 
 const CHAIN = 'sol';
 
-// GMGN's free plan allows 5 weight a second. Saved-up allowance spent in one go is what it
-// refuses (a 5 and then a 1 half a second later), so besides the average rate no more than
-// `capacity` is spent inside any stretch of WINDOW_MS. (Its logs show a request refused when
-// it would use the last of the allowance, so two requests together stay just under it.)
+// What a request really uses up. GMGN's own counts show one more than its listed weight: a
+// weight 2 request leaves 2 of 5, and another weight 2 is then refused.
+export const costOf = (weight) => Math.min(5, weight + 1);
+
+// GMGN's free plan allows 5 a second. Besides the average rate, no more than `capacity` is
+// spent inside any stretch of WINDOW_MS, so saved-up allowance never goes out in one burst.
 const WINDOW_MS = 1050;
 export class Limiter {
   constructor(rate = 4, capacity = 5) {
@@ -40,7 +42,7 @@ export class Limiter {
       const { weight, resolve } = queue[0];
       this.spent = this.spent.filter(([at]) => now - at < WINDOW_MS);
       const lately = this.spent.reduce((a, [, w]) => a + w, 0);
-      if (lately && lately + weight >= this.capacity) { await sleep(WINDOW_MS - (now - this.spent[0][0]) + 5); continue; }
+      if (lately && lately + weight > this.capacity) { await sleep(WINDOW_MS - (now - this.spent[0][0]) + 5); continue; }
       if (this.tokens >= weight) {
         this.spent.push([now, weight]);
         this.tokens -= weight;
@@ -85,7 +87,7 @@ export class Gmgn {
   }
 
   async send(method, path, { query = {}, body, weight = 1, urgent = false } = {}) {
-    await this.limiter.take(weight, urgent);
+    await this.limiter.take(costOf(weight), urgent);
     const url = new URL(path, this.host);
     for (const [k, v] of Object.entries(query)) {
       for (const item of [].concat(v)) url.searchParams.append(k, String(item));
