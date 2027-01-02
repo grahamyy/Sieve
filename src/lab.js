@@ -2,6 +2,7 @@
 // from a public data set that recorded them at the time, so coins that died are included).
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { cleanCandles } from './chartread.js';
 import { grow, guess, weightOf } from './trees.js';
 import { analyzeRetrace, joinCandles } from './lanes.js';
@@ -19,8 +20,8 @@ const g5 = (x) => Number(x.toPrecision(5));
 const g4 = (x) => (Number.isFinite(x) ? Number(x.toPrecision(4)) : null);
 
 export class Lab {
-  constructor({ dir, api, sample }) {
-    Object.assign(this, { api, dir, errors: 0, lastError: '', startedAt: nowSec(), got: 0 });
+  constructor({ dir, api, sample, hold = false }) {
+    Object.assign(this, { api, dir, samplePath: sample, hold, errors: 0, lastError: '', startedAt: nowSec(), got: 0 });
     mkdirSync(dir, { recursive: true });
     this.file = join(dir, 'coins3.jsonl');
     const [, ...rows] = readFileSync(sample, 'utf8').trim().split('\n');
@@ -34,13 +35,12 @@ export class Lab {
 
   // Held in memory as numbers, not text: a few KB a coin.
   keep(x) {
-    this.coins.set(x.m, { c: Float64Array.from(x.c.flat()), w: x.w });
+    // The collector only remembers which coins it has; the worker that answers questions holds the rest.
+    this.coins.set(x.m, this.hold ? { c: Float64Array.from(x.c.flat()), w: x.w } : { c: [], w: [], n: x.c.length });
   }
 
   status() {
-    const n = [...this.coins.values()];
-    return { done: n.length, of: this.sample.length, gotNow: this.got, perMin: +(this.got / Math.max(1, (nowSec() - this.startedAt) / 60)).toFixed(1), noCandles: n.filter((x) => !x.c.length).length, noTraders: n.filter((x) => !x.w.length).length,
-      candles: n.reduce((a, x) => a + x.c.length / 6, 0), traders: n.reduce((a, x) => a + x.w.length, 0), errors: this.errors, lastError: this.lastError, mb: Math.round(process.memoryUsage().rss / 1e6) };
+    return { done: this.coins.size, of: this.sample.length, gotNow: this.got, perMin: +(this.got / Math.max(1, (nowSec() - this.startedAt) / 60)).toFixed(1), errors: this.errors, lastError: this.lastError, mb: Math.round(process.memoryUsage().rss / 1e6) };
   }
 
   async collect(workers = 3) {
@@ -139,12 +139,18 @@ export class Lab {
       auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), train: q.get('both') ? top(train) : undefined, test: top(held) };
   }
 
-  // Long questions run as jobs: ask with &job=name, then read the answer with ?job=name.
+  // Questions run as jobs in a worker: ask with &job=name, then read the answer with ?job=name.
   job(q) {
     const name = q.get('job'); this.jobs ??= {};
     if (q.get('of')) {
       const j = this.jobs[name] = { at: nowSec(), running: true };
-      this.ask(q).then((r) => { Object.assign(j, { running: false, took: nowSec() - j.at, r }); }, (e) => { Object.assign(j, { running: false, error: e.message }); });
+      if (!this.worker) {
+        this.worker = new Worker(new URL('./labworker.js', import.meta.url), { workerData: { dir: this.dir, sample: this.samplePath }, resourceLimits: { maxOldGenerationSizeMb: 700 } });
+        this.worker.on('message', ({ id, r, error }) => Object.assign(this.jobs[id], { running: false, took: nowSec() - this.jobs[id].at, r, error }));
+        this.worker.on('error', (e) => { for (const x of Object.values(this.jobs)) if (x.running) Object.assign(x, { running: false, error: e.message }); this.worker = null; });
+        this.worker.unref();
+      }
+      this.worker.postMessage({ id: name, q: q.toString() });
     }
     return this.jobs[name] ?? { jobs: Object.keys(this.jobs) };
   }

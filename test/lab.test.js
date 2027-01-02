@@ -21,7 +21,7 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
     coins.push(JSON.stringify({ m, c, w }));
   }
   writeFileSync(join(dir, 'coins.csv'), lines.join('\n')); writeFileSync(join(dir, 'coins3.jsonl'), coins.join('\n'));
-  const lab = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv') });
+  const lab = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv'), hold: true });
   assert.equal(lab.status().done, 120);
   const ask = (q) => lab.ask(new URLSearchParams(q));
   const good = await ask('of=buys&set=0&filter=rn>3,own>0.3'), bad = await ask('of=buys&set=0&filter=rn>3,own<-0.3');
@@ -31,6 +31,10 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   assert.ok(all.by.ret4 && all.by.lin);
   assert.ok((await ask('of=pulls&set=0')).all.n > 100);
   const m = await ask('of=learn&on=0&test=0&trees=20&min=5&l2=2'); assert.ok(m.auc.good > 0.9, JSON.stringify(m).slice(0, 300));
+  const live = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv') });
+  live.job(new URLSearchParams('job=a&of=buys&set=0'));
+  for (let i = 0; i < 100 && live.jobs.a.running; i++) await new Promise((ok) => setTimeout(ok, 50));
+  assert.ok(live.jobs.a.r?.all.n > 500, JSON.stringify(live.jobs.a)); await live.worker.terminate();
   await assert.rejects(ask('of=hours&set=2'));
   await assert.rejects(ask('of=learn&on=0&test=2'));
 });
