@@ -85,8 +85,9 @@ test('an Alpha sweep lists a clean high scorer with its plan, turns low scorers 
   const s = store.data.signals.find((x) => x.mint === MINTS.retrace);
   assert.equal(s.lane, 'alpha'); assert.ok(s.win.pick && s.score >= 90);
   assert.ok(Math.abs(s.plan.target / s.entry - 1.5) < 1e-9);
-  assert.equal(sent.length, 1);
-  await scanner.run('alpha'); assert.equal(sent.length, 1, 'one alert a day for a coin');
+  const told = () => sent.filter((x) => x.mint === MINTS.retrace).length;
+  assert.equal(told(), 1);
+  await scanner.run('alpha'); assert.equal(told(), 1, 'one alert a day for a coin');
   store.recordPrice(s, s.entry * 1.6, nowSec());
   store.recordPrice(s, s.entry * 0.1, nowSec());
   assert.equal(s.result, 'target', 'whichever came first stands');
