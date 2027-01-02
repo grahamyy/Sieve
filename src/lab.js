@@ -3,7 +3,7 @@
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { cleanCandles } from './chartread.js';
+import { fetchHistory } from './history.js';
 import { grow, guess, weightOf } from './trees.js';
 import { analyzeRetrace, joinCandles } from './lanes.js';
 import { oldRetrace } from './oldretrace.js';
@@ -55,15 +55,7 @@ export class Lab {
   }
 
   async fetchCoin(s) {
-    const from = s.launch - 2 * HOUR, all = new Map();
-    let to = Math.min(nowSec(), s.launch + SPAN);
-    for (let i = 0; i < 5 && to > from; i++) {
-      const rows = cleanCandles(await this.api.candles(s.m, '15m', from, to, Math.random() < 0.75)).filter((k) => k.t >= from && k.t <= to);
-      for (const k of rows) all.set(k.t, k);
-      if (rows.length < 95) break; // GMGN sends the latest 100 of the range: fewer means that was all
-      to = rows[0].t - 1;
-    }
-    const c = [...all.values()].sort((a, b) => a.t - b.t).map((k) => [k.t, g5(k.o), g5(k.h), g5(k.l), g5(k.c), Math.round(k.v)]);
+    const c = (await fetchHistory(this.api, s.m, s.launch - 2 * HOUR, Math.min(nowSec(), s.launch + SPAN), () => Math.random() < 0.75)).map((k) => [k.t, g5(k.o), g5(k.h), g5(k.l), g5(k.c), Math.round(k.v)]);
     const w = (await this.api.traders(s.m, 'buy_volume_cur', Math.random() < 0.75)).map((r) => [
       r.address, num(r.addr_type) ?? 0, toSec(num(r.start_holding_at) || 0), toSec(num(r.end_holding_at) || 0), toSec(num(r.last_active_timestamp) || 0),
       g4(num(r.buy_volume_cur)), g4(num(r.sell_volume_cur)), num(r.buy_tx_count_cur) ?? 0, num(r.sell_tx_count_cur) ?? 0, g4(num(r.avg_cost)), g4(num(r.avg_sold)),
@@ -88,9 +80,9 @@ export class Lab {
     const all = trades(list, this.coins);
     // Wallets on GMGN's smart money feed these days, to see how their past buys did.
     try { const gm = new Set(readFileSync(join(this.dir, '..', 'trades.jsonl'), 'utf8').split('\n').map((l) => l.match(/"maker":"(\w+)"/)?.[1])); for (const x of all) x.gm = gm.has(x.a) ? 1 : 0; } catch { /* no feed saved */ }
-    const { evs } = walk(all, charts);
+    const { evs, finish } = walk(all, charts);
     addWallets(rows, evs); addWallets(young, evs);
-    this.built = { at: nowSec(), coins: list.length, rows, young, evs, charts };
+    this.built = { at: nowSec(), coins: list.length, rows, young, evs, charts, finish, list };
   }
 
   // The live .786 rule run over every hour of every coin, old rule and new, as it would have seen them.
@@ -159,6 +151,13 @@ export class Lab {
   async ask(q) {
     if (q.get('of') === 'learn') return this.learn(q);
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
+    if (q.get('of') === 'book') { // everything learned, for the live app
+      const book = this.built.finish(); book.file = join(this.dir, '..', 'walletbook.json'); book.at = nowSec();
+      for (const s of this.built.list) book.coins[s.m] = nowSec();
+      const size = book.size; book.save(nowSec());
+      const best = book.best(1798000000, { max: 1000, days: 400 });
+      return { wallets: size, kept: book.size, proven: best.length, active: book.best(1798000000, { max: 1000, days: 10 }).length, top: best.slice(0, 8), norm: book.norm.map((b) => +(b.net / b.n).toFixed(3)) };
+    }
     const { rows, young, evs, charts } = this.built;
     const kind = q.get('of') || 'hours', set = q.get('set') ?? '0';
     if (set.includes('2') && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');

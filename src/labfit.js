@@ -1,7 +1,9 @@
 // Questions asked of the collected coins. Every hour of every coin becomes a row: what could be
 // seen then, and what came next. Wallets are judged only on coins that were over by then.
 import { readChart } from './chartread.js';
-import { buyerFacts, cap } from './wallets.js';
+import { buyerFacts, WalletBook } from './wallets.js';
+import { outcome } from './history.js';
+export { outcome };
 
 const HOUR = 3600, BAR = 900;
 const r3 = (x) => (Number.isFinite(x) ? Math.round(x * 1000) / 1000 : null);
@@ -33,24 +35,6 @@ export function pullback(c, t, hours = 100) {
   if (!(high > low)) return null;
   const half = high - 0.5 * (high - low);
   return { lin: lin(price), log: log(price), win: win(price), linDeep: lin(floor), logDeep: log(floor), winDeep: win(floor), leg: high / low, highH: (t - k[iH].t) / HOUR, floorH: (t - k[iF].t) / HOUR, held: k.slice(iL).filter((x) => x.c >= half).length, off: price / floor - 1 };
-}
-
-// Bought at the first trade after `t`, sold at the target, the stop, or when time is up. Costs 4%.
-export function outcome(c, t, { hours = 24, target = 1, stop = 0.5, cost = 0.04 } = {}) {
-  let i = 0, j = c.length;
-  while (i < j) { const m = (i + j) >> 1; if (c[m].t < t) i = m + 1; else j = m; }
-  if (!i) return null;
-  const e = i < c.length && c[i].t < t + hours * HOUR ? c[i].o : c[i - 1].c, end = t + hours * HOUR;
-  let exit, hit = 0, up = 0, down = 0, last = e;
-  for (; i < c.length && c[i].t < end; i++) {
-    const k = c[i];
-    up = Math.max(up, k.h / e - 1); down = Math.min(down, k.l / e - 1); last = k.c;
-    if (exit === undefined) {
-      if (k.l <= e * (1 - stop)) { hit = -1; exit = k.o < e * (1 - stop) ? k.o : k.c < e * (1 - stop) * 0.5 ? k.c : e * (1 - stop); } else if (k.h >= e * (1 + target)) { hit = 1; exit = e * (1 + target); }
-    }
-  }
-  exit ??= last;
-  return { good: hit === 1 ? 1 : 0, net: exit / e - 1 - cost, up, down, fEnd: last / e - 1 };
 }
 
 // Rows, built once per coin and kept as they are asked for.
@@ -147,31 +131,16 @@ export function records(all, cut, { minHeldH = 0, copyable = true } = {}) {
   return by;
 }
 
-// Walk forward: when a wallet buys, its record holds only coins that were already over. Two
-// scores: what it made itself (own), and what a buyer 15 minutes behind it made (lead).
-export function walk(all, charts, { k = 5, rule } = {}) {
+// Walk forward: when a wallet buys, its record holds only coins that were already over.
+export function walk(all, charts, { rule } = {}) {
   const evs = all.filter((x) => charts.has(x.mint)).sort((a, b) => a.start - b.start);
-  for (const x of evs) x.y = outcome(charts.get(x.mint), x.start + 900, rule);
+  for (const x of evs) { x.y = outcome(charts.get(x.mint), x.start + 900, rule); x.net = x.y?.net; }
   const due = evs.filter((x) => x.y).flatMap((x) => [[x.over, x, 0], [x.start + 24 * HOUR + 900, x, 1]]).sort((a, b) => a[0] - b[0]);
-  // A wallet that only buys week-old coins looks good because those rarely crash within a day. So
-  // each result is measured against the average buy in coins of the same age.
-  const AGES = [0.33, 0.67, 1, 2, 6, 24, 72], ageOf = (x) => AGES.filter((h) => x.late >= h).length;
-  const norm = AGES.concat(0).map(() => ({ n: 20, net: -5, good: 2, own: 0, on: 20 }));
-  const rec = new Map();
+  const book = new WalletBook();
   let p = 0;
-  const of = (a) => { let r = rec.get(a); if (!r) rec.set(a, r = { n: 0, own: 0, win: 0, nl: 0, lead: 0, hit: 0, raw: 0, usd: 0 }); return r; };
-  for (const x of evs) {
-    for (; p < due.length && due[p][0] <= x.start; p++) {
-      const [, e, kind] = due[p], r = of(e.a), b = norm[ageOf(e)];
-      if (kind) { const net = cap(e.y.net); r.nl++; r.raw += net; r.lead += net - b.net / b.n; r.hit += e.y.good - b.good / b.n; b.n++; b.net += net; b.good += e.y.good; } else { const own = cap(e.roi); r.n++; r.own += own - b.own / b.on; r.win += e.roi > 0 ? 1 : 0; r.usd += Math.max(-1e5, Math.min(1e5, e.profit)); b.own += own; b.on++; }
-    }
-    const r = rec.get(x.a), b = norm[ageOf(x)];
-    x.rn = r?.n ?? 0; x.rl = r?.nl ?? 0;
-    x.own = (r?.own ?? 0) / (x.rn + k); x.lead = (r?.lead ?? 0) / (x.rl + k); x.hitx = (r?.hit ?? 0) / (x.rl + k);
-    x.rwin = r?.n ? r.win / r.n : undefined; x.raw = r?.nl ? r.raw / r.nl : undefined; x.rusd = r?.usd ?? 0;
-    x.par = b.net / b.n; // what buys in coins this old usually make
-  }
-  return { evs, rec };
+  const catchUp = (t) => { for (; p < due.length && due[p][0] <= t; p++) { const [, e, kind] = due[p]; if (kind) book.led(e); else book.made(e); } };
+  for (const x of evs) { catchUp(x.start); Object.assign(x, book.of(x.a)); }
+  return { evs, book, finish: () => { catchUp(Infinity); return book; } };
 }
 
 // What the wallets in a coin looked like at each hour, from buys made by then.

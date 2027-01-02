@@ -24,13 +24,14 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   const lab = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv'), hold: true });
   assert.equal(lab.status().done, 120);
   const ask = (q) => lab.ask(new URLSearchParams(q));
-  const good = await ask('of=buys&set=0&filter=rn>3,own>0.3'), bad = await ask('of=buys&set=0&filter=rn>3,own<-0.3');
+  const good = await ask('of=buys&set=0&filter=rl>6,lead>0.3'), bad = await ask('of=buys&set=0&filter=rl>3,lead<-0.25');
   assert.ok(good.all.good > 0.9 && bad.all.good < 0.1, JSON.stringify([good, bad]));
   const first = lab.built.evs[0]; assert.equal(first.rn, 0);
   const all = await ask('of=hours&set=0&by=all&first=1');
   assert.ok(all.by.ret4 && all.by.lin);
   assert.ok((await ask('of=pulls&set=0')).all.n > 100);
   assert.ok((await ask('of=young&set=0')).all.n > 50);
+  const b = await ask('of=book'); assert.ok(b.proven >= 1, JSON.stringify(b));
   const m = await ask('of=learn&on=0&test=0&trees=20&min=5&l2=2'); assert.ok(m.auc.good > 0.9, JSON.stringify(m).slice(0, 300));
   const live = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv') });
   live.job(new URLSearchParams('job=a&of=buys&set=0'));
