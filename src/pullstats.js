@@ -1,5 +1,5 @@
 // Answers questions about the collected data, in a worker so the live app stays quick.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parentPort, workerData } from 'node:worker_threads';
 import { outcome, stat, spread, buckets, auc, parseFilter, firstOnly, unpack } from './labfit.js';
@@ -145,11 +145,29 @@ function askTests(Q) {
   return { launches: L.size, unknown, by: Object.fromEntries(Object.entries(by).map(([k, g]) => [k, { launches: g.launches.size, launchesWithTester: [...g.launches.values()].filter(Boolean).length, wallets: g.wallets, active: g.active, withTest: g.withTest, perWalletDay: r3(g.tests / (g.cover / 24)), bigPer: r3(g.big / (g.cover / 24)), cover: r3(g.cover / g.wallets), size: med(g.sizes), hold: med(g.holds), gapH: r3(med(g.gaps)), ath: med(g.aths) }])), ex };
 }
 
+// Writes the list of test-buy wallets the finished version starts with. Never replaces a list that is there.
+function seed(Q) {
+  const now = Math.floor(Date.now() / 1000), { coins, ev } = coins3(), w = {}, seen = {}, file = join(dir, '..', 'testers.json'), from = now - (+(Q.get('days') || 30)) * 86400;
+  const add = (a, m, at, usd, held) => { const l = w[a] ??= []; if (!l.some((x) => x[0] === m)) l.push([m, at, Math.round(usd), held]); w[a] = l.sort((x, y) => x[1] - y[1]).slice(-6); };
+  for (const [a, l] of ev) for (const e of l) if (e.st > from && e.buy >= 500 && e.late <= 600 && e.en > e.st && e.en - e.st <= 3600 && coins[e.i].top24 <= 150_000) add(a, coins[e.i].m, e.st, e.buy, e.en - e.st);
+  for (const c of coins) if (c.t0 > from) seen[c.m] = now;
+  const old = Object.keys(w).length, info = new Map(lines('tested.jsonl').map((x) => [x.m, x]));
+  for (const x of lines('acts.jsonl')) {
+    const pos = new Map();
+    for (const [t, buy, m, u, n] of x.r.sort((a, b) => a[0] - b[0])) { if (!pos.has(m)) pos.set(m, { t, buy: 0, sold: 0, got: 0, end: 0 }); const p = pos.get(m); if (buy) { p.buy += u || 0; p.got += n || 0; } else { p.sold += n || 0; p.end = t; } }
+    for (const [m, p] of pos) { const i = info.get(m); if (!i) continue; const late = p.t - (i.made || i.open); if (p.buy >= 500 && late >= -60 && late <= 600 && p.got > 0 && p.sold >= 0.8 * p.got && p.end > p.t && p.end - p.t <= 3600 && i.ath * i.sup <= 150_000) add(x.a, m, p.t, p.buy, p.end - p.t); }
+  }
+  const last = Math.max(...Object.values(w).flatMap((l) => l.map((x) => x[1]))), recent = Object.values(w).filter((l) => l.some((x) => x[1] > now - 7 * 86400)).length;
+  let wrote = false;
+  if (Q.get('write') === 'yes') { try { writeFileSync(file, JSON.stringify({ coins: seen, launches: [], w }), { flag: 'wx' }); wrote = true; } catch (e) { wrote = e.code; } }
+  return { wallets: Object.keys(w).length, fromPast: old, recent, last: new Date(last * 1000).toISOString(), wrote };
+}
+
 parentPort.on('message', async ({ id, s }) => {
   const Q = new URLSearchParams(s);
   try {
     if (Q.get('new')) P = null;
-    const r = Q.get('ask') === 'pools' ? await askPools(Q) : Q.get('ask') === 'chains' ? askChains(Q) : askTests(Q);
+    const r = Q.get('ask') === 'pools' ? await askPools(Q) : Q.get('ask') === 'chains' ? askChains(Q) : Q.get('ask') === 'seed' ? seed(Q) : askTests(Q);
     parentPort.postMessage({ id, r: { ...r, mb: Math.round(process.memoryUsage().rss / 1e6) } });
   } catch (e) { parentPort.postMessage({ id, r: { error: e.message, at: e.stack?.split('\n')[1] } }); }
 });
