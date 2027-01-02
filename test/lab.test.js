@@ -30,7 +30,9 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   const all = await ask('of=hours&set=0&by=all&first=1');
   assert.ok(all.by.ret4 && all.by.lin);
   assert.ok((await ask('of=pulls&set=0')).all.n > 100);
+  const m = await ask('of=learn&on=0&test=0&trees=20&min=5&l2=2'); assert.ok(m.auc.good > 0.9, JSON.stringify(m).slice(0, 300));
   await assert.rejects(ask('of=hours&set=2'));
+  await assert.rejects(ask('of=learn&on=0&test=2'));
 });
 test('lab: the pullback is measured from the start of the last run, on both scales', () => {
   const c = [1, 4, 1.2, 1, 2, 8, 5, 3, 2.2, 2.1, 2.3].map((p, i) => ({ t: i * 900, o: p, h: p, l: p, c: p, v: 1 }));
