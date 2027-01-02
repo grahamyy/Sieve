@@ -27,6 +27,9 @@ test('live: it subscribes each wallet, reports its trade, and never puts the key
   ws.onmessage({ data: JSON.stringify({ id: 1, result: 77 }) });
   ws.onmessage({ data: JSON.stringify({ params: { subscription: 77, result: { value: { signature: 'sig', err: null } } } }) });
   await new Promise((ok) => setTimeout(ok, 10));
+  const used = live.used;
+  ws.onmessage({ data: JSON.stringify({ params: { subscription: 77, result: { value: { signature: 'dust', err: null, logs: ['Program log: Instruction: Transfer'] } } } }) });
+  await new Promise((ok) => setTimeout(ok, 10)); assert.ok(live.used - used < 0.1, 'spam is not read');
   assert.equal(got.length, 1); assert.equal(live.status().following, 1);
   ws.onerror(new Error('wss://x?api-key=secret-key')); assert.ok(!JSON.stringify(live.status()).includes('secret-key'));
   ws.close(); await run;

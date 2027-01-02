@@ -13,7 +13,7 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
-import { Winner, RULE, planFor } from './src/winner.js';
+import { Winner, RULE } from './src/winner.js';
 import { TEST } from './src/winnertest.js';
 import { Study } from './src/study.js';
 import { Lab } from './src/lab.js';
@@ -53,7 +53,6 @@ const rules = mergeRules(CONFIG, upgradeRules(store.data.rules), {}).changed;
 const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
-for (const s of store.data.signals) if (!s.plan && !s.result && s.entry > 0) s.plan = planFor(s.entry);
 const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
     book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials12.jsonl'), RULE), winner: new Winner(join(dirname(store.file), 'winnermodel.json')) })
