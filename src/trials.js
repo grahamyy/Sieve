@@ -45,7 +45,9 @@ export class Trials {
 
   price(mint, price, now) {
     const t = this.open.get(mint);
-    if (!t || !(price > 0) || now - t.at > DAY * 1.5) return;
+    if (!t || now - t.at > DAY * 1.5) return;
+    t.asked = now;
+    if (!(price > 0)) return; // DEX Screener no longer lists it
     const move = price / t.p - 1;
     t.last = r4(move); t.hi = Math.max(t.hi, t.last); t.lo = Math.min(t.lo, t.last); t.seen = now;
     if (!t.hit && move >= this.rule.target) t.hit = 1;
@@ -53,13 +55,14 @@ export class Trials {
   }
 
   // A day is up: the coin's result is settled. A coin that vanished from DEX Screener counts as
-  // the last price seen, which is usually close to nothing.
+  // gone, so the dead are not quietly left out.
   settle(now) {
     const over = [...this.open.values()].filter((t) => now - t.at >= DAY);
     for (const t of over) {
       this.open.delete(t.m);
       // Sieve was not running for most of that day: no fair result.
-      if (!(t.seen - t.at >= DAY * 0.5) && !t.hit) continue;
+      if (!(t.asked - t.at >= DAY * 0.5) && !t.hit) continue;
+      if (!t.hit && t.asked - (t.seen ?? t.at) > DAY / 4) Object.assign(t, { hit: -1, out: -0.95, last: -0.95 });
       t.net = r4((t.hit === 1 ? this.rule.target : t.hit === -1 ? t.out : t.last) - COST);
       this.done.push(t);
     }
