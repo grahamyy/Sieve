@@ -18,6 +18,7 @@ import { alphaPlan } from './src/alpha.js';
 import { Study } from './src/study.js';
 import { WalletBook } from './src/wallets.js';
 import { Trials } from './src/trials.js';
+import { LiveWallets } from './src/live.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -164,6 +165,7 @@ async function handle(req, res) {
       alphaTest: { base: MODEL.base, tested: { ...MODEL.tested, base: MODEL.base, bands: [...MODEL.bands].reverse() } },
       wallets: store.data.wallets,
       followed: scanner.followed(),
+      live: scanner.live?.status(),
       trials: scanner.trials.report(SIGNALS),
       status: scanner.status,
       rejects: scanner.rejects,
@@ -248,6 +250,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
+  if (process.env.HELIUS_API_KEY) scanner.listen(new LiveWallets({ key: process.env.HELIUS_API_KEY.trim(), wallets: () => scanner.followed().map((w) => w.address), solUsd: () => scanner.solUsd(), onTrade: (t) => scanner.heard(t) }));
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {

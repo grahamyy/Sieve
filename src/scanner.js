@@ -13,6 +13,7 @@ import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 // The time frames the on-screen chart offers, in seconds per candle.
 export const CHART_FRAMES = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400 };
 const CHART_CANDLES = 96;
+const SOL = 'So11111111111111111111111111111111111111112';
 
 // Keep only what is re-read from the cache, so memory (and hosting cost) stays low.
 const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_holding_at }) =>
@@ -374,6 +375,18 @@ export class Scanner {
 
   // The wallets Sieve follows itself: those whose past buys did best for anyone just behind them.
   followed() { return this.book ? this.book.best(nowSec()) : []; }
+
+  // Followed wallets heard straight from Solana, when there is a Helius key.
+  listen(live) { this.live = live; live.start(); }
+  heard(t) { this.keep([t]); }
+  async solUsd() {
+    if (!(nowSec() - (this.sol?.at ?? 0) < 300)) {
+      const q = (await this.dex.quotes([SOL])).get(SOL);
+      if (q) this.sol = { at: nowSec(), usd: q.price };
+    }
+    if (!this.sol) throw new Error('No price for SOL yet');
+    return this.sol.usd;
+  }
 
   async sweepWallets() {
     // A dozen at a time, the longest unread first, so this never crowds out the other scans.
