@@ -618,7 +618,8 @@ function render() {
   if (!state) return;
   $('about').textContent = filtering ? '' : ABOUT[tab] || '';
   const now = Date.now() / 1000;
-  const current = (x) => !sunk(x) && !x.watching && now - x.lastSeen < 7200;
+  // Alpha cards from before the winner score are history, not picks.
+  const current = (x) => !sunk(x) && !(x.lane === 'alpha' && !x.win) && !x.watching && now - x.lastSeen < 7200;
   let nodes = [];
   if (tab === 'best') {
     // One card per coin: its best-scoring setup, moved up when more than one scan found it.
@@ -679,7 +680,8 @@ function render() {
       el('table', '', el('tr', '', ...['', 'Coins', '+50% first', 'Halved', 'Average'].map((h) => el('th', '', h))),
         ...[{ name: 'All busy coins', ...t.all }, ...t.signals].map((x) => el('tr', '', el('td', '', x.name), el('td', '', String(x.n)), ...(x.n >= 20 ? [pct(x.hit), pct(x.half), signed(x.net)] : ['–', '–', '–']).map((v) => el('td', '', v))))),
       el('p', 'meta', 'Sold at +50%, at −30%, or after 12 hours, less 4% in costs. A line needs 20 coins before it shows, and about 200 before it means much.')] : []));
-    $('followed').replaceChildren(...(state.followed?.length ? [el('p', '', `${state.followed.length} wallets`), ...state.followed.map((w) => el('div', '', anchor(`${w.address.slice(0, 6)}…${w.address.slice(-4)}`, `https://gmgn.ai/sol/address/${encodeURIComponent(w.address)}`), ` · ${w.rl} coins · buyers after it did ${Math.round(w.lead * 100)} points better than usual`))] : ['None yet.']));
+    const live = state.live;
+    $('followed').replaceChildren(...(state.followed?.length ? [el('p', '', !live ? 'Their trades are read every few minutes. With a Helius key they are heard within seconds.' : live.on ? `Heard live through Helius: ${live.heard} trades since the last restart, ${live.usedToday} credits used today.` : live.error || 'Connecting to Helius…'), el('p', '', `${state.followed.length} wallets`), ...state.followed.map((w) => el('div', '', anchor(`${w.address.slice(0, 6)}…${w.address.slice(-4)}`, `https://gmgn.ai/sol/address/${encodeURIComponent(w.address)}`), ` · ${w.rl} coins · buyers after it did ${Math.round(w.lead * 100)} points better than usual`))] : ['None yet.']));
     const past = state.signals.filter((x) => !x.quiet && x.entry > 0).sort((a, b) => b.at - a.at).slice(0, 40);
     $('past').replaceChildren(...(past.length ? past.map((x) => el('div', 'rej',
       anchor(x.symbol, `https://gmgn.ai/sol/token/${encodeURIComponent(x.mint)}`),
