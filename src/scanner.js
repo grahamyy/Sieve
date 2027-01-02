@@ -155,8 +155,10 @@ export class Scanner {
       warnings: [...safety.warnings, ...social.flags],
       social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
       facts: { ...safety.metrics, marketCap: marketCapOf(info), kols: social.kols, socialFlags: social.flags.length, proven: got.buyers?.proven, led: got.buyers?.leadHold ?? got.buyers?.led4, ...facts },
+      plan: alphaPlan(price ?? priceOf(info)), // every screen's picks are judged by the same exit rule
       ...extra,
     };
+    if (sig.facts.proven > 0) sig.why = [...why, `${sig.facts.proven} wallet${sig.facts.proven === 1 ? '' : 's'} worth following ${sig.facts.proven === 1 ? 'is' : 'are'} in: past coins did better than usual after ${sig.facts.proven === 1 ? 'it' : 'they'} bought`];
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
     if (i >= 0) this.rejects[lane].splice(i, 1);
     // One card per coin for as long as its smart buys are on show.

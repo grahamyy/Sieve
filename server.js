@@ -16,6 +16,8 @@ import { TradeLog } from './src/tradelog.js';
 import { MODEL } from './src/alphamodel.js';
 import { alphaPlan } from './src/alpha.js';
 import { Study } from './src/study.js';
+import { WalletBook } from './src/wallets.js';
+import { Trials } from './src/trials.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -52,8 +54,14 @@ store.data.rules = rules;
 // Picks made in the first minutes, before the exit rule was settled, follow the settled one.
 for (const s of store.data.signals) if (s.lane === 'alpha' && !s.result && s.entry > 0) s.plan = alphaPlan(s.entry);
 const scanner = key && !LOCKED
-  ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
+  ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
+    book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials.jsonl'), { target: MODEL.target, stop: MODEL.stop }) })
   : null;
+// What the running test compares. Each is a plain yes or no about a coin when it was written down.
+const SIGNALS = [
+  { name: 'A wallet worth following was in', has: (f) => f.proven >= 1 },
+  { name: 'Two or more were in', has: (f) => f.proven >= 2 },
+];
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
 // Needed before sign-in so the iPhone can show the home screen icon.
@@ -155,6 +163,8 @@ async function handle(req, res) {
       scoreboard: store.scoreboard(),
       alphaTest: { base: MODEL.base, tested: { ...MODEL.tested, base: MODEL.base, bands: [...MODEL.bands].reverse() } },
       wallets: store.data.wallets,
+      followed: scanner.followed(),
+      trials: scanner.trials.report(SIGNALS),
       status: scanner.status,
       rejects: scanner.rejects,
       verdicts: scanner.verdicts,
