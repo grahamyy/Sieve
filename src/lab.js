@@ -3,6 +3,9 @@
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanCandles } from './chartread.js';
+import { analyzeRetrace, joinCandles } from './lanes.js';
+import { oldRetrace } from './oldretrace.js';
+import { CONFIG } from '../config.js';
 import { num, toSec, nowSec, sleep } from './util.js';
 import { hourRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf } from './labfit.js';
 
@@ -84,6 +87,32 @@ export class Lab {
     this.built = { at: nowSec(), coins: list.length, rows, evs, charts };
   }
 
+  // The live .786 rule run over every hour of every coin, old rule and new, as it would have seen them.
+  async pulls(q) {
+    const zl = +(q.get('zl') || 0.68), zh = +(q.get('zh') || 0.84), maxH = +(q.get('maxh') || 72), key = [zl, zh, maxH, this.coins.size].join();
+    if (this.pulled?.key === key) return this.pulled.rows;
+    const old = { ...CONFIG.retrace, zoneLow: 0.74, zoneHigh: 0.84, maxSinceHighHours: 40 }, now = { ...CONFIG.retrace, zoneLow: zl, zoneHigh: zh, maxSinceHighHours: maxH };
+    const rows = [], list = this.sample.filter((s) => this.coins.has(s.m));
+    let n = 0;
+    for (const s of list) {
+      const c = unpack(this.coins.get(s.m).c).map((k) => ({ time: k.t, open: k.o, high: k.h, low: k.l, close: k.c, volume: k.v }));
+      if (c.length < 12) continue;
+      const hours = [];
+      for (const k of c) { const t = Math.floor(k.time / HOUR) * HOUR; let h = hours[hours.length - 1]; if (h?.time !== t) hours.push(h = { time: t, open: k.open, high: k.high, low: k.low, close: k.close, volume: 0 }); h.high = Math.max(h.high, k.high); h.low = Math.min(h.low, k.low); h.close = k.close; h.volume += k.volume; }
+      for (let t = Math.ceil((c[0].time + 3 * HOUR) / HOUR) * HOUR; t + 24 * HOUR <= s.launch + SPAN; t += HOUR) {
+        const recent = c.filter((k) => k.time + 900 <= t && k.time > t - 25 * HOUR);
+        if (recent.length < 8 || t - recent[recent.length - 1].time > 2700) continue;
+        const day = recent.reduce((a, k) => a + k.volume, 0), mc = recent[recent.length - 1].close * 1e9;
+        if (day < 5000 || mc < 30_000 || mc > 5e6) continue;
+        const a = oldRetrace(recent, old, t), b = analyzeRetrace(joinCandles(hours.filter((h) => h.time + HOUR <= t), recent), now, t);
+        rows.push({ mint: s.m, t, set: setOf(s), mc, day, hourUsd: b?.lastHour, liq: s.liq, old: a?.ok ? 1 : 0, new: b?.ok ? 1 : 0, log: b?.ok && b.scale === 'log' ? 1 : 0, retrace: b?.retrace, multiple: b?.multiple, highH: b ? b.minutesSinceHigh / 60 : undefined, floorH: b ? b.floorAgeMin / 60 : undefined, volPeak: b?.volumeVsPeak, higherLow: b?.higherLow ? 1 : 0, reclaim: b?.reclaim ? 1 : 0, ageH: (t - c[0].time) / HOUR });
+      }
+      if (++n % 10 === 9) await sleep(1);
+    }
+    this.pulled = { key, rows };
+    return rows;
+  }
+
   async ask(q) {
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
     const { rows, evs, charts } = this.built;
@@ -91,7 +120,7 @@ export class Lab {
     if (set.includes('2') && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');
     const sets = set.split('+').map(Number), rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
     const keep = parseFilter(q.get('filter'));
-    let got = (kind === 'buys' ? evs : rows).filter((r) => sets.includes(r.set) && keep(r));
+    let got = (kind === 'buys' ? evs : kind === 'pulls' ? await this.pulls(q) : rows).filter((r) => sets.includes(r.set) && keep(r));
     const lag = +(q.get('lag') || 0);
     const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), kind === 'buys' ? r.start + 900 + lag : r.t + lag, rule) });
     if (q.get('first')) got = kind === 'buys' ? firstOnly(got.map((r) => ({ ...r, t: r.start }))) : firstOnly(got);

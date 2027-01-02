@@ -29,6 +29,7 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   const first = lab.built.evs[0]; assert.equal(first.rn, 0);
   const all = await ask('of=hours&set=0&by=all&first=1');
   assert.ok(all.by.ret4 && all.by.lin);
+  assert.ok((await ask('of=pulls&set=0')).all.n > 100);
   await assert.rejects(ask('of=hours&set=2'));
 });
 test('lab: the pullback is measured from the start of the last run, on both scales', () => {
