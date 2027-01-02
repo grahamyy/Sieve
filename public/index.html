@@ -230,6 +230,7 @@ function alphaPart(s) {
   const box = (label, value, cls) => el('div', '', el('span', '', label), el('b', cls || '', value));
   return [
     a.setup ? el('div', 'setup', `Chart: ${a.setup.name}`) : null,
+    a.setup?.n >= 20 && base ? el('div', 'meta', `In testing ${pct(a.setup.hit)} of these hit the target first, against ${pct(base.hit)} of all coins.`) : null,
     el('div', 'reasons', ...(a.pros || []).map((w) => el('div', 'pro', w)), ...(a.cons || []).map((w) => el('div', 'con', w))),
     plan ? el('div', 'plan', box('Found at', cap(plan.entry)), box('Target +50%', cap(plan.target), 'good'), box('Stop −30%', cap(plan.stop), 'bad')) : null,
     b && base ? el('div', 'meta', `Tested on ${b.n} past coins scoring ${b.from}+: ${pct(b.hit)} hit the target before the stop (${pct(base.hit)} of all coins), and ${pct(b.crash)} halved within a day (${pct(base.crash)} of all).`) : null,

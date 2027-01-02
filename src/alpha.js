@@ -101,15 +101,17 @@ const WORDS = {
   active: (f) => `Traded in ${p0(f.active)} of recent candles`,
   worst: (f) => `Worst candle of the day was down ${p0(f.worst)}`,
 };
+// The chart shape, if it has a name. Most popular setups did no better than any other coin in
+// the test, so the card says how each one did instead of praising it. First match wins.
 export const SETUP_NAMES = {
-  pullback: 'Pullback holding its low', base: 'Coiling in a tight base', trendDip: 'Dip in an uptrend', breakout: 'Breakout on volume',
-  reclaim: 'Back above its average price', washout: 'Bounce after a washout',
+  painted: 'Suspiciously smooth climb', falling: 'Still falling', breakout: 'Breakout on volume', pullback: 'Pullback holding its low',
+  reclaim: 'Back above its average price', trendDip: 'Dip in an uptrend', base: 'Tight sideways base', chase: 'Running hot, up 30%+ in 4 hours',
 };
 
 // The strongest points for and against, and the chart setup if one is on.
-export function alphaFacts(f, a) {
+export function alphaFacts(f, a, model = MODEL) {
   const rows = Object.entries(a.by).filter(([n, v]) => WORDS[n] && Number.isFinite(f[n]) && Math.abs(v) >= 0.08).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1]));
   const say = (list) => [...new Set(list.map(([n]) => WORDS[n](f)))];
   const key = Object.keys(SETUP_NAMES).find((k) => SETUPS[k](f));
-  return { pros: say(rows.filter(([, v]) => v > 0)).slice(0, 4), cons: say(rows.filter(([, v]) => v < 0)).slice(0, 3), setup: key ? { key, name: SETUP_NAMES[key] } : undefined };
+  return { pros: say(rows.filter(([, v]) => v > 0)).slice(0, 4), cons: say(rows.filter(([, v]) => v < 0)).slice(0, 3), setup: key ? { key, name: SETUP_NAMES[key], ...model.setups?.[key] } : undefined };
 }
