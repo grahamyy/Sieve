@@ -16,6 +16,7 @@ import { TradeLog } from './src/tradelog.js';
 import { MODEL } from './src/alphamodel.js';
 import { alphaPlan } from './src/alpha.js';
 import { Study } from './src/study.js';
+import { Lab } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -54,6 +55,7 @@ for (const s of store.data.signals) if (s.lane === 'alpha' && !s.result && s.ent
 const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
   : null;
+const lab = scanner ? new Lab({ dir: join(dirname(store.file), 'lab'), api: scanner.api, sample: root('./lab/coins.csv') }) : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
 // Needed before sign-in so the iPhone can show the home screen icon.
@@ -175,6 +177,11 @@ async function handle(req, res) {
     const got = scanner.study.summary((s) => (!zone || s.reclaim || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
+  if (get && pathname === '/api/lab') {
+    const probe = searchParams.get('probe');
+    if (probe) { const x = [...lab.coins].slice(Number(probe), Number(probe) + 3); return send(res, 200, x.map(([m, v]) => ({ m, of: lab.by.get(m), n: v.c.length / 6, first: [...v.c.slice(0, 12)], w: v.w.slice(0, 12) }))); }
+    return send(res, 200, lab.status());
+  }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');
     const frame = searchParams.get('tf');
@@ -238,6 +245,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
+  setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 60_000);
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {

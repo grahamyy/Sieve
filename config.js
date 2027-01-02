@@ -74,12 +74,12 @@ export const CONFIG = {
   },
   check: {},                    // the Check tab has no scan filters, only safety limits
   timing: {                     // seconds between sweeps
-    smart: 15,
-    fresh: 30,
-    retrace: 180,
-    alpha: 240,
-    wallets: 120,
-    backfill: 900,
+    smart: 30,
+    fresh: 90,
+    retrace: 900,
+    alpha: 1200,
+    wallets: 900,
+    backfill: 7200,
     outcomes: 60,
   },
 };
