@@ -31,3 +31,9 @@ test('live: it subscribes each wallet, reports its trade, and never puts the key
   ws.onerror(new Error('wss://x?api-key=secret-key')); assert.ok(!JSON.stringify(live.status()).includes('secret-key'));
   ws.close(); await run;
 });
+
+test('live: it stays inside the free Helius plan', () => {
+  const live = new LiveWallets({ key: 'k', wallets: () => [W], solUsd: async () => 150, onTrade: () => {} }), T = 1_800_000_000;
+  assert.ok(live.spend(24_000, T)); assert.ok(!live.spend(2_000, T), 'the day is used up');
+  assert.ok(live.spend(1, T + 86_400), 'a new day starts over'); assert.ok(25_000 * 31 < 1_000_000);
+});
