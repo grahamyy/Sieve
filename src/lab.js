@@ -70,12 +70,14 @@ export class Lab {
   // ---- Reading it ----
   // Built once for the coins collected so far; asked for again only with &new=1.
   async build() {
+    // One build at a time in memory; the older kinds of rows only when asked for (&full=1).
+    this.built = null;
     const list = this.sample.filter((s) => this.coins.has(s.m)), rows = [], young = [], win = [], charts = new Map();
     for (let i = 0; i < list.length; i++) {
       const s = list[i], x = this.coins.get(s.m);
       charts.set(s.m, unpack(x.c));
-      for (const r of hourRows(s, x)) rows.push(r);
-      for (const r of youngRows(s, x)) young.push(r);
+      if (this.full) for (const r of hourRows(s, x)) rows.push(r);
+      if (this.full) for (const r of youngRows(s, x)) young.push(r);
       for (const r of winnerRows(s, x)) win.push(r);
       if (i % 10 === 9) await sleep(1); // let the live app answer in between
     }
@@ -115,6 +117,7 @@ export class Lab {
 
   // Learn on some sets, rank another. &drop= leaves numbers out, &only= keeps a few.
   async learn(q) {
+    this.full ||= Boolean(q.get('full'));
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
     const { charts } = this.built, rows = this.built[{ young: 'young', win: 'win' }[q.get('on2')] ?? 'rows'].filter((r) => !q.get('every') || Math.floor(r.t / HOUR) % +q.get('every') === 0), rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
     const on = (q.get('on') || '0').split('+').map(Number), test = (q.get('test') || '1').split('+').map(Number), keep = parseFilter(q.get('filter'));
@@ -157,6 +160,7 @@ export class Lab {
   }
 
   async ask(q) {
+    this.full ||= Boolean(q.get('full'));
     if (q.get('of') === 'learn') return this.learn(q);
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
     if (q.get('of') === 'book') { // everything learned, for the live app

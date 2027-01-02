@@ -22,7 +22,7 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   }
   writeFileSync(join(dir, 'coins.csv'), lines.join('\n')); writeFileSync(join(dir, 'coins3.jsonl'), coins.join('\n'));
   const lab = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv'), hold: true });
-  assert.equal(lab.status().done, 120);
+  assert.equal(lab.status().done, 120); lab.full = true;
   const ask = (q) => lab.ask(new URLSearchParams(q));
   const good = await ask('of=buys&set=0&filter=rl>6,lead>0.3'), bad = await ask('of=buys&set=0&filter=rl>3,lead<-0.25');
   assert.ok(good.all.good > 0.9 && bad.all.good < 0.1, JSON.stringify([good, bad]));
