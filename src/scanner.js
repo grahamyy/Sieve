@@ -485,12 +485,15 @@ export class Scanner {
     }
     running.sort((a, b) => b.first - a.first);
     const scored = [];
-    await this.forEachCoin(running.slice(0, ALPHA_CHARTS), async (x) => {
+    // Three charts at a time: asked for one by one they would queue behind every other screen.
+    const top = running.slice(0, ALPHA_CHARTS);
+    const threes = Array.from({ length: Math.ceil(top.length / 3) }, (_, i) => top.slice(i * 3, i * 3 + 3));
+    await this.forEachCoin(threes, (group) => Promise.all(group.map(async (x) => {
       const chart = readChart(await this.alphaChart(x.mint), Math.floor(nowSec() / 900) * 900);
       if (!chart) return;
       const f = { ...chart, ...x.m };
       scored.push({ ...x, f, a: alphaScore(f) });
-    });
+    })));
     for (const x of scored) if (x.a.score < cfg.minScore) this.noteReject('alpha', x.mint, { symbol: x.row.symbol, marketCap: x.m.marketCap, stage: 'score', reasons: [`Alpha score ${x.a.score} (min ${cfg.minScore})`, ...alphaFacts(x.f, x.a).cons.slice(0, 2)], near: x.a.score >= cfg.minScore - 5 });
     const best = scored.filter((x) => x.a.score >= cfg.minScore).sort((a, b) => b.a.raw - a.a.raw).slice(0, ALPHA_CHECKS);
     let passed = 0;
