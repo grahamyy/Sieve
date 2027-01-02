@@ -69,5 +69,5 @@ test('saved-up allowance is never spent in one burst', async () => {
   const limiter = new Limiter(4, 5);
   const from = Date.now(), at = [];
   await Promise.all([5, 1, 1].map((w) => limiter.take(w).then(() => at.push(Date.now() - from))));
-  assert.ok(at[0] < 100 && at[1] >= 1000, String(at));
+  assert.ok(at[0] < 100 && at[1] >= 1400, String(at));
 });
