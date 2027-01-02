@@ -269,7 +269,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
-  if (lab) setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 60_000).unref();
+  if (lab) setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 15_000).unref();
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {

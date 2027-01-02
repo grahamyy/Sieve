@@ -9,7 +9,8 @@ const CHAIN = 'sol';
 
 // GMGN's free plan allows 5 weight a second. Saved-up allowance spent in one go is what it
 // refuses (a 5 and then a 1 half a second later), so besides the average rate no more than
-// `capacity` is spent inside any stretch of WINDOW_MS.
+// `capacity` is spent inside any stretch of WINDOW_MS. (Its logs show a request refused when
+// it would use the last of the allowance, so two requests together stay just under it.)
 const WINDOW_MS = 1500;
 export class Limiter {
   constructor(rate = 4, capacity = 5) {
@@ -39,7 +40,7 @@ export class Limiter {
       const { weight, resolve } = queue[0];
       this.spent = this.spent.filter(([at]) => now - at < WINDOW_MS);
       const lately = this.spent.reduce((a, [, w]) => a + w, 0);
-      if (lately && lately + weight > this.capacity) { await sleep(WINDOW_MS - (now - this.spent[0][0]) + 5); continue; }
+      if (lately && lately + weight >= this.capacity) { await sleep(WINDOW_MS - (now - this.spent[0][0]) + 5); continue; }
       if (this.tokens >= weight) {
         this.spent.push([now, weight]);
         this.tokens -= weight;
