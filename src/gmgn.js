@@ -7,13 +7,17 @@ dns.setDefaultResultOrder('ipv4first'); // GMGN rejects IPv6
 
 const CHAIN = 'sol';
 
-// GMGN's free plan is a leaky bucket: 5 capacity, 5 weight per second.
+// GMGN's free plan allows 5 weight a second. Saved-up allowance spent in one go is what it
+// refuses (a 5 and then a 1 half a second later), so besides the average rate no more than
+// `capacity` is spent inside any stretch of WINDOW_MS.
+const WINDOW_MS = 1500;
 export class Limiter {
   constructor(rate = 4, capacity = 5) {
     Object.assign(this, { rate, capacity, tokens: capacity, last: Date.now(), blockedUntil: 0 });
     this.urgent = [];
     this.normal = [];
     this.pumping = false;
+    this.spent = []; // [time, weight] of the last moments
   }
 
   // `urgent` means someone is waiting on screen: it goes ahead of background scans.
@@ -33,7 +37,11 @@ export class Limiter {
       this.last = now;
       const queue = this.urgent.length ? this.urgent : this.normal;
       const { weight, resolve } = queue[0];
+      this.spent = this.spent.filter(([at]) => now - at < WINDOW_MS);
+      const lately = this.spent.reduce((a, [, w]) => a + w, 0);
+      if (lately && lately + weight > this.capacity) { await sleep(WINDOW_MS - (now - this.spent[0][0]) + 5); continue; }
       if (this.tokens >= weight) {
+        this.spent.push([now, weight]);
         this.tokens -= weight;
         queue.shift();
         resolve();

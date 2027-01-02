@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { CONFIG } from '../config.js';
 import { Dex, quoteOf } from '../src/dex.js';
+import { Limiter } from '../src/gmgn.js';
 import { Scanner } from '../src/scanner.js';
 import { Store } from '../src/store.js';
 import { nowSec } from '../src/util.js';
@@ -62,4 +63,11 @@ test('a DEX Screener failure leaves the old prices alone', async () => {
   await scanner.run('outcomes');
   assert.ok(scanner.status.outcomes.error);
   assert.equal(store.data.signals[0].lastPrice, 1);
+});
+
+test('saved-up allowance is never spent in one burst', async () => {
+  const limiter = new Limiter(4, 5);
+  const from = Date.now(), at = [];
+  await Promise.all([5, 1, 1].map((w) => limiter.take(w).then(() => at.push(Date.now() - from))));
+  assert.ok(at[0] < 100 && at[1] >= 1400, String(at));
 });
