@@ -312,10 +312,10 @@ test('each screen keeps its own safety limits', () => {
   for (const page of ['smart', 'retrace', 'check']) assert.equal(live[page].safety.maxTop10, 0.3, page);
   // A limit saved when they were shared carries over to every screen, once.
   const old = upgradeRules({ 'safety.maxTop10': 0.5, 'fresh.maxAgeMin': 60 });
-  assert.equal(Object.keys(old).length, 5);
+  assert.equal(Object.keys(old).length, 6);
   assert.equal(old['retrace.safety.maxTop10'], 0.5);
   assert.deepEqual(upgradeRules(old), old);
-  assert.deepEqual(Object.keys(withoutPage(old, 'fresh')).sort(), ['check.safety.maxTop10', 'retrace.safety.maxTop10', 'smart.safety.maxTop10']);
+  assert.deepEqual(Object.keys(withoutPage(old, 'fresh')).sort(), ['alpha.safety.maxTop10', 'check.safety.maxTop10', 'retrace.safety.maxTop10', 'smart.safety.maxTop10']);
 });
 
 test('loosening one screen\'s safety limits does not let coins into another', async () => {

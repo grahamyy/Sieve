@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CONFIG } from '../config.js';
+import { Gmgn, Limiter } from '../src/gmgn.js';
+import { Dex } from '../src/dex.js';
+import { Scanner } from '../src/scanner.js';
+import { Store } from '../src/store.js';
+import { nowSec } from '../src/util.js';
+import { readChart, whatNext, cleanCandles, BAR } from '../src/chartread.js';
+import { alphaScore, alphaFacts } from '../src/alpha.js';
+import { startFake, MINTS } from './fake-gmgn.js';
+import { startDex } from './fake-dex.js';
+
+const T = 1_798_848_000;
+const walk = (n, from = T - n * BAR, step = (i) => 1 + 0.02 * Math.sin(i)) => { let p = 1; return Array.from({ length: n }, (_, i) => { const o = p; p *= step(i); return [from + i * BAR, o, Math.max(o, p) * 1.01, Math.min(o, p) * 0.99, p, 100 + i]; }); };
+
+test('the chart reading never uses a candle that had not closed', () => {
+  const past = walk(150), future = walk(96, T, () => 1.1);
+  const a = readChart(cleanCandles(past), T), b = readChart(cleanCandles([...past, ...future]), T);
+  assert.deepEqual(a, b);
+  const open = readChart(cleanCandles([...past, [T - 300, 9, 99, 9, 99, 1e9]]), T);
+  assert.equal(open.price, a.price, 'a candle still open at the time is left out');
+});
+
+test('the exit rule: target, stop, a crash through the stop, and a tie counted as a loss', () => {
+  const past = walk(20).map((k) => [k[0], 1, 1, 1, 1, 1]);
+  const after = (...ks) => whatNext(cleanCandles([...past, ...ks.map((k, i) => [T + i * BAR, ...k, 1])]), T, { cost: 0 });
+  assert.equal(after([1, 1.2, 0.9, 1.1], [1.1, 1.6, 1.1, 1.5]).good, 1);
+  assert.equal(Math.round(after([1, 1.1, 0.65, 0.9]).net * 100), -30);
+  assert.equal(after([1, 1.6, 0.6, 1]).good, 0, 'both in one candle is a loss');
+  assert.ok(after([1, 1, 0.01, 0.01]).net < -0.9, 'a rug is not filled at the stop');
+  assert.ok(after([1, 1, 1, 1], [0.2, 0.3, 0.1, 0.2]).net < -0.75);
+});
+
+test('the score is the sum of the card, and its reasons match its signs', () => {
+  const model = { cards: { good: [['age', [24], [-0.5, 0.5]]], crash: [['turnover', [5], [-0.4, 0.6]]] }, mix: 1, scale: [-1, 0, 1], bands: [{ from: 1, n: 1 }] };
+  const old = alphaScore({ age: 100, turnover: 1 }, model), hot = alphaScore({ age: 2, turnover: 9 }, model);
+  assert.ok(Math.abs(old.raw - 0.9) < 1e-9 && Math.abs(hot.raw + 1.1) < 1e-9);
+  assert.ok(old.score > hot.score);
+  const { pros, cons } = alphaFacts({ age: 2, turnover: 1 }, alphaScore({ age: 2, turnover: 1 }, model));
+  assert.match(pros.join(), /Trades 1.0x/);
+  assert.match(cons.join(), /2 hours old/);
+});
+
+test('an Alpha sweep lists a clean coin with its plan, turns the bundled one away, and sends no phone alert', async (t) => {
+  const fake = await startFake(), dex = await startDex();
+  t.after(() => { fake.server.close(); dex.server.close(); });
+  const config = structuredClone(CONFIG);
+  config.alpha.minScore = 1;
+  const store = new Store(join(mkdtempSync(join(tmpdir(), 'sieve-alpha-')), 'state.json'));
+  const sent = [];
+  const scanner = new Scanner({ api: new Gmgn({ apiKey: 'k', host: fake.url, limiter: new Limiter(1000, 1000) }), dex: new Dex({ host: dex.url, gapMs: 0 }), store, config, notify: async (s) => sent.push(s) });
+  await scanner.run('alpha');
+  assert.equal(scanner.status.alpha.error, undefined);
+  const s = store.data.signals.find((x) => x.mint === MINTS.retrace);
+  assert.equal(s.lane, 'alpha');
+  assert.ok(Math.abs(s.plan.target / s.entry - (1 + 0.5)) < 1e-9);
+  assert.equal(sent.length, 0);
+  store.recordPrice(s, s.entry * 1.6, nowSec());
+  store.recordPrice(s, s.entry * 0.1, nowSec());
+  assert.equal(s.result, 'target', 'whichever came first stands');
+  assert.equal(store.scoreboard()[0].hit, 1);
+});

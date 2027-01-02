@@ -63,6 +63,14 @@ export const FIELDS = [
   field('fresh', 'maxBuyShare', 'Buys share of trades, at most', 'pct', 0, 1, 'buyShare', 'max'),
   ...SOCIAL('fresh'),
 
+  field('alpha', 'minScore', 'Alpha score at least', 'count', 1, 99, 'alpha', 'min'),
+  field('alpha', 'minMarketCap', 'Market cap at least', 'usd', 0, 1_000_000_000, 'marketCap', 'min'),
+  field('alpha', 'maxMarketCap', 'Market cap at most', 'usd', 1_000, 1_000_000_000, 'marketCap', 'max'),
+  field('alpha', 'minAgeH', 'Age at least', 'hours', 0, 720, 'ageH', 'min'),
+  field('alpha', 'minVolume24h', '24h volume at least', 'usd', 0, 100_000_000, 'volume24h', 'min'),
+  field('alpha', 'minTrades1h', '1h trades at least', 'count', 0, 100_000, 'trades1h', 'min'),
+  ...SOCIAL('alpha'),
+
   ...PAGES.flatMap((page) => SAFETY.map(([key, ...rest]) =>
     ({ ...field(page, key, ...rest), id: `${page}.safety.${key}`, group: 'safety' }))),
 ];
@@ -72,6 +80,7 @@ const PAIRS = [
   ['retrace.zoneLow', 'retrace.zoneHigh', 'Retrace zone'],
   ['retrace.minMarketCap', 'retrace.maxMarketCap', '.786 market cap'],
   ['fresh.minMarketCap', 'fresh.maxMarketCap', 'New coin market cap'],
+  ['alpha.minMarketCap', 'alpha.maxMarketCap', 'Alpha market cap'],
 ];
 const WHOLE = new Set(['wallets', 'count', 'min', 'hr', 'hours']);
 // A limit the way the app shows it.

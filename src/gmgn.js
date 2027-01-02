@@ -121,7 +121,7 @@ export class Gmgn {
   }
 
   async smartTrades() {
-    const d = await this.request('GET', '/v1/user/smartmoney', { query: { chain: CHAIN, limit: 200 } });
+    const d = await this.request('GET', '/v1/user/smartmoney', { query: { chain: CHAIN, limit: 200 }, weight: 2 }); // its refusals show it costs 2
     return d?.list ?? [];
   }
 
@@ -137,6 +137,15 @@ export class Gmgn {
   async smartCoins(range = {}) {
     const d = await this.request('GET', '/v1/market/rank', {
       query: { chain: CHAIN, interval: '24h', order_by: 'smart_degen_count', direction: 'desc', limit: 100, filters: ['renounced', 'frozen'], ...range },
+      weight: 3,
+    });
+    return d?.rank ?? [];
+  }
+
+  // The busiest coins that already have a real pool, whatever their age.
+  async activeCoins(range = {}) {
+    const d = await this.request('GET', '/v1/market/rank', {
+      query: { chain: CHAIN, interval: '6h', order_by: 'volume', direction: 'desc', limit: 100, filters: ['renounced', 'frozen'], ...range },
       weight: 3,
     });
     return d?.rank ?? [];

@@ -37,7 +37,7 @@ export class Store {
         old.volume24h = sig.volume24h;
         old.highVolume = old.highVolume || sig.highVolume; // "had" 50k+ sticks
       }
-      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, social: sig.social, watching: sig.watching, supply: sig.supply, levels: sig.levels, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
+      Object.assign(old, { score: sig.score, why: sig.why, warnings: sig.warnings, facts: sig.facts, social: sig.social, watching: sig.watching, supply: sig.supply, levels: sig.levels, alpha: sig.alpha, lastSeen: now, lastPrice: sig.price, marketCap: sig.marketCap });
       this.save();
       return first;
     }
@@ -76,6 +76,11 @@ export class Store {
     s.priced = now;
     s.peak = Math.max(s.peak, price);
     s.trough = Math.min(s.trough, price);
+    // Which came first, the target or the stop? Settled once, by the same rule as the test.
+    if (s.plan && !s.result && now - s.at <= s.plan.hours * 3600) {
+      if (price <= s.plan.stop) Object.assign(s, { result: 'stop', resultAt: now });
+      else if (price >= s.plan.target) Object.assign(s, { result: 'target', resultAt: now });
+    } else if (s.plan && !s.result && now - s.at > s.plan.hours * 3600) Object.assign(s, { result: 'time', resultAt: now, resultAtClose: price / s.entry - 1 });
     const age = now - s.at;
     for (const [key, secs] of Object.entries(CHECKPOINTS)) {
       // Only record a checkpoint if we were actually running around that time.
@@ -90,7 +95,7 @@ export class Store {
       const mid = Math.floor(s.length / 2);
       return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
     };
-    return ['smart', 'retrace', 'fresh'].map((lane) => {
+    return ['alpha', 'smart', 'retrace', 'fresh'].map((lane) => {
       const all = this.data.signals.filter((s) => s.lane === lane && !s.quiet && s.entry > 0);
       const h1 = all.map((s) => s.after.h1).filter((v) => v !== undefined);
       const h6 = all.map((s) => s.after.h6).filter((v) => v !== undefined);
@@ -103,6 +108,7 @@ export class Store {
         median6h: median(h6),
         doubled: all.length ? all.filter((s) => s.peak >= s.entry * 2).length / all.length : null,
         halved: all.length ? all.filter((s) => s.trough <= s.entry / 2).length / all.length : null,
+        ...(lane === 'alpha' ? { settled: all.filter((s) => s.result).length, hit: all.filter((s) => s.result === 'target').length, stopped: all.filter((s) => s.result === 'stop').length } : {}),
       };
     });
   }

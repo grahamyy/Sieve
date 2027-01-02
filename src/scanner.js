@@ -4,6 +4,8 @@ import {
   smartSignals, confirmHolding, smartStrength, snapshotTrades, tradeKey, analyzeRetrace, retraceStrength, retraceCandidate, freshStats, freshMisses, score,
 } from './lanes.js';
 import { socialOf } from './social.js';
+import { marketOf, alphaScore, alphaFacts, alphaPlan } from './alpha.js';
+import { cleanCandles, readChart } from './chartread.js';
 import { num, first, nowSec, sleep, pct, usd, isMint, toSec } from './util.js';
 
 // The time frames the on-screen chart offers, in seconds per candle.
@@ -17,6 +19,7 @@ const slim = (rows) => rows.map(({ address, sell_amount_percentage, tags, end_ho
 // sweep. That keeps the live feed (which only reaches back minutes) read often.
 const SMART_CHECKS = 4;
 const RECHECK = { changed: 2 * 60, listed: 20 * 60, soft: 10 * 60, other: 2 * 3600 };
+const ALPHA_CHARTS = 24, ALPHA_CHECKS = 6; // per sweep, so Alpha leaves the other screens their share
 const HOLD_READ_AGAIN = 5 * 60;
 const RETIRE_AFTER_START = 10 * 60;
 const LISTING_FRESH = 15 * 60; // a listing row older than this is not trusted for safety numbers
@@ -31,7 +34,7 @@ const slimTrade = (t) => ({
   base_token: { symbol: t.base_token?.symbol }, amount_usd: t.amount_usd, token_amount: t.token_amount, timestamp: t.timestamp,
 });
 // How soon after a scan the refresh button will run another (protects the API budget).
-export const REFRESH_GAP = { smart: 10, fresh: 10, retrace: 60, outcomes: 30 };
+export const REFRESH_GAP = { alpha: 30, smart: 10, fresh: 10, retrace: 60, outcomes: 30 };
 const priceOf = (info) => num(info?.price?.price);
 const supplyOf = (info) => first(num(info?.circulating_supply), num(info?.total_supply));
 const marketCapOf = (info) => {
@@ -52,15 +55,16 @@ export class Scanner {
     this.listings = new Map(); // latest listing row per coin (only source of rug_ratio)
     this.quietChecked = new Map();
     this.status = {};
-    this.rejects = { smart: [], retrace: [], fresh: [] }; // why coins were turned away, newest first
+    this.rejects = { alpha: [], smart: [], retrace: [], fresh: [] }; // why coins were turned away, newest first
     this.verdicts = { pass: 0, reject: 0, unverified: 0 };
     this.running = false;
     this.inflight = {};
     this.refreshing = {};
     this.ranAt = {};
     this.charts = new Map();
+    this.alphaCharts = new Map(); // coin -> { at, candles } for the Alpha score
     this.sweeps = {
-      smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
+      alpha: this.sweepAlpha, smart: this.sweepSmart, fresh: this.sweepFresh, retrace: this.sweepRetrace,
       wallets: this.sweepWallets, outcomes: this.sweepOutcomes, backfill: this.sweepBackfill,
     };
     if (tradeLog) {
@@ -112,7 +116,7 @@ export class Scanner {
     list.length = Math.min(list.length, REJECTS_KEPT);
   }
 
-  async emit(lane, got, { strength, why, symbol, price, facts = {}, extra = {} }) {
+  async emit(lane, got, { strength, total, why, symbol, price, facts = {}, extra = {} }) {
     const { info, safety, mint, social } = got;
     const cfg = this.config[lane];
     const name = String(info.symbol || symbol || mint.slice(0, 4)).slice(0, 24);
@@ -134,7 +138,7 @@ export class Scanner {
       price: price ?? priceOf(info),
       marketCap: marketCapOf(info),
       supply: supplyOf(info),
-      score: score(strength, safety.metrics, cfg.safety),
+      score: total ?? score(strength, safety.metrics, cfg.safety), // Alpha brings its own tested score
       why,
       warnings: [...safety.warnings, ...social.flags],
       social: { x: social.x, tg: social.tg, web: social.web, host: social.host, line: social.line },
@@ -144,8 +148,9 @@ export class Scanner {
     const i = this.rejects[lane]?.findIndex((r) => r.mint === mint);
     if (i >= 0) this.rejects[lane].splice(i, 1);
     // One card per coin for as long as its smart buys are on show.
-    const repeatAfter = lane === 'smart' ? this.config.smart.windowMin * 60 : undefined;
-    if (this.store.addSignal(sig, nowSec(), repeatAfter) && !sig.quiet) await this.notify(sig);
+    // An Alpha pick is counted once a day, the length of the test it is judged by.
+    const repeatAfter = lane === 'smart' ? this.config.smart.windowMin * 60 : lane === 'alpha' ? 24 * 3600 : undefined;
+    if (this.store.addSignal(sig, nowSec(), repeatAfter) && !sig.quiet && lane !== 'alpha') await this.notify(sig); // Alpha shows on screen only
     return true;
   }
 
@@ -448,6 +453,71 @@ export class Scanner {
       });
     });
     return { listed: all.length, charted: rows.length, skipped, inZone };
+  }
+
+  // Alpha: a wide list from GMGN, live market numbers for all of it from DEX Screener (cheap),
+  // charts for the coins still in the running, and the full safety check for the best few.
+  async sweepAlpha() {
+    const cfg = this.config.alpha;
+    const range = { min_marketcap: cfg.minMarketCap, max_marketcap: cfg.maxMarketCap };
+    const rows = new Map();
+    for (const list of [await this.api.topVolume({ ...range, min_volume: cfg.minVolume24h }), await this.api.activeCoins(range), await this.api.smartCoins(range)]) {
+      for (const r of this.remember(list)) if (isMint(r.address)) rows.set(r.address, r);
+    }
+    const quotes = await this.dex.quotes([...rows.keys()]);
+    const now = nowSec();
+    const running = [];
+    for (const [mint, row] of rows) {
+      const q = quotes.get(mint);
+      if (!q) continue;
+      const m = marketOf(q, row, now);
+      const misses = [];
+      const need = (ok, text) => { if (!ok) misses.push(text); };
+      need(m.marketCap >= cfg.minMarketCap && m.marketCap <= cfg.maxMarketCap, `Market cap ${usd(m.marketCap)}`);
+      need(m.age >= cfg.minAgeH, `Age ${m.age === undefined ? '?' : m.age.toFixed(1)}h (min ${cfg.minAgeH}h)`);
+      need(m.liq >= cfg.safety.minLiquidityUsd, `Liquidity ${usd(m.liq)} (min ${usd(cfg.safety.minLiquidityUsd)})`);
+      need(m.vol24usd >= cfg.minVolume24h, `24h volume ${usd(m.vol24usd)} (min ${usd(cfg.minVolume24h)})`);
+      need(m.tx >= cfg.minTrades1h, `1h trades ${m.tx} (min ${cfg.minTrades1h})`);
+      misses.push(...obviousReject(row, cfg.safety));
+      if (misses.length) { this.noteReject('alpha', mint, { symbol: row.symbol, marketCap: m.marketCap, stage: 'listing', reasons: misses }); continue; }
+      // Before its chart is read, a coin is ranked on its market numbers alone.
+      running.push({ mint, row, q, m, first: alphaScore(m).raw });
+    }
+    running.sort((a, b) => b.first - a.first);
+    const scored = [];
+    await this.forEachCoin(running.slice(0, ALPHA_CHARTS), async (x) => {
+      const chart = readChart(await this.alphaChart(x.mint), Math.floor(nowSec() / 900) * 900);
+      if (!chart) return;
+      const f = { ...chart, ...x.m };
+      scored.push({ ...x, f, a: alphaScore(f) });
+    });
+    for (const x of scored) if (x.a.score < cfg.minScore) this.noteReject('alpha', x.mint, { symbol: x.row.symbol, marketCap: x.m.marketCap, stage: 'score', reasons: [`Alpha score ${x.a.score} (min ${cfg.minScore})`, ...alphaFacts(x.f, x.a).cons.slice(0, 2)], near: x.a.score >= cfg.minScore - 5 });
+    const best = scored.filter((x) => x.a.score >= cfg.minScore).sort((a, b) => b.a.raw - a.a.raw).slice(0, ALPHA_CHECKS);
+    let passed = 0;
+    await this.forEachCoin(best, async ({ mint, row, q, f, a }) => {
+      const got = await this.inspect(mint, row, { page: 'alpha' });
+      const { pros, cons, setup } = alphaFacts(f, a);
+      const plan = alphaPlan(q.price);
+      if (await this.emit('alpha', got, {
+        symbol: row.symbol,
+        price: q.price,
+        facts: { alpha: a.score, ageH: f.age, volume24h: f.vol24usd, trades1h: f.tx, smart: f.smart, holders: f.holders },
+        extra: { alpha: { setup, pros, cons, band: a.band }, plan, levels: { high: f.high, low: f.low } },
+        total: a.score,
+        why: pros,
+      })) passed++;
+    });
+    return { listed: rows.size, quoted: quotes.size, charted: scored.length, checked: best.length, passed };
+  }
+
+  // Two days of 15-minute candles, kept for ten minutes so a coin is not fetched every sweep.
+  async alphaChart(mint) {
+    const now = nowSec(), have = this.alphaCharts.get(mint);
+    if (have && now - have.at < 600) return have.candles;
+    const candles = cleanCandles(await this.api.candles(mint, '15m', now - 48 * 3600, now));
+    this.alphaCharts.set(mint, { at: now, candles });
+    if (this.alphaCharts.size > 150) this.alphaCharts.delete(this.alphaCharts.keys().next().value);
+    return candles;
   }
 
   async sweepFresh() {

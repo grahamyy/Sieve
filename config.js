@@ -62,11 +62,22 @@ export const CONFIG = {
     minKols: 0,
     maxSocialFlags: 10,
   },
+  alpha: {
+    minScore: 70,               // 0-100, where a coin stands among the coins the score was tested on
+    minMarketCap: 20_000,
+    maxMarketCap: 20_000_000,
+    minAgeH: 6,                 // tested on coins at least 3 hours old; younger ones mostly crash
+    minVolume24h: 20_000,
+    minTrades1h: 20,
+    minKols: 0,
+    maxSocialFlags: 10,
+  },
   check: {},                    // the Check tab has no scan filters, only safety limits
   timing: {                     // seconds between sweeps
     smart: 15,
     fresh: 30,
     retrace: 180,
+    alpha: 240,
     wallets: 120,
     backfill: 900,
     outcomes: 60,
@@ -75,7 +86,7 @@ export const CONFIG = {
 
 // Every screen gets its own copy of the safety limits above, so changing one screen's
 // filters leaves the others alone.
-export const PAGES = ['smart', 'retrace', 'fresh', 'check'];
+export const PAGES = ['smart', 'retrace', 'fresh', 'alpha', 'check'];
 for (const page of PAGES) CONFIG[page].safety = { ...CONFIG.safety };
 // Coins a few hours old are always more concentrated and full of new wallets, so the
 // New screen starts looser on those four. What insiders still hold stays as strict.

@@ -14,6 +14,7 @@ import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
 import { SETUPS } from './src/chartread.js';
+import { MODEL } from './src/alphamodel.js';
 import { Study } from './src/study.js';
 import { Lab, stat, quantiles, featureNames, parseFilter, fitCard, cardScore, auc } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
@@ -152,6 +153,7 @@ async function handle(req, res) {
       signals: listed(),
       filters: { fields: FIELDS, rules: valuesOf(live), changed: Object.keys(store.data.rules) },
       scoreboard: store.scoreboard(),
+      alphaTest: { base: MODEL.base, tested: MODEL.tested },
       wallets: store.data.wallets,
       status: scanner.status,
       rejects: scanner.rejects,
