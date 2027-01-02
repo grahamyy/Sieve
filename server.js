@@ -57,7 +57,7 @@ const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')),
     book: new WalletBook(join(dirname(store.file), 'walletbook.json')), trials: new Trials(join(dirname(store.file), 'trials12.jsonl'), RULE), winner: new Winner(join(dirname(store.file), 'winnermodel.json')) })
   : null;
-const pull = scanner ? new Pull({ dir: join(dirname(store.file), 'lab'), api: scanner.api, rows: root('./lab/poolrows.csv') }) : null;
+const pull = scanner ? new Pull({ dir: join(dirname(store.file), 'lab'), api: scanner.api, rows: root('./lab/poolrows.csv'), feat: root('./lab/poolfeat.csv'), sample: root('./lab/coins.csv') }) : null;
 // What the running test compares. Each is a plain yes or no about a coin when it was written down.
 const SIGNALS = [
   { name: 'Alpha score 90 and up', has: (f) => f.win >= 90 },
@@ -193,9 +193,7 @@ async function handle(req, res) {
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
   if (get && pathname === '/api/lab') {
-    const file = searchParams.get('file');
-    if (!file) return send(res, 200, pull.status());
-    return send(res, 200, await pull.page(file, Number(searchParams.get('part')) || 0, Number(searchParams.get('from')) || 0, Number(searchParams.get('size')) || 44000), 'text/plain; charset=utf-8');
+    return send(res, 200, searchParams.get('ask') ? await pull.ask(searchParams.toString()) : pull.status());
   }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');

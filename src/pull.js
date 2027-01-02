@@ -1,8 +1,8 @@
 // Collects past data for two questions, at low priority: does a pool that is big for a coin's
 // market cap say anything, and do wallets that made big test buys go on to launches?
-import { readFileSync, appendFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { deflateRawSync } from 'node:zlib';
+import { Worker } from 'node:worker_threads';
 import { num, first, toSec, nowSec, sleep, isMint } from './util.js';
 
 const HOUR = 3600, SOL = 'So11111111111111111111111111111111111111112';
@@ -11,8 +11,8 @@ const lines = (f) => { try { return readFileSync(f, 'utf8').split('\n').filter(B
 const LOW = { urgent: 'low' };
 
 export class Pull {
-  constructor({ dir, api, rows }) {
-    Object.assign(this, { dir, api, errors: {}, last: '', got: {}, at: nowSec() });
+  constructor({ dir, api, rows, feat, sample }) {
+    Object.assign(this, { dir, api, feat, sampleFile: sample, errors: {}, last: '', got: {}, at: nowSec() });
     mkdirSync(dir, { recursive: true });
     this.rows = readFileSync(rows, 'utf8').trim().split('\n').map((l) => { const [m, t] = l.split(','); return [m, +t]; });
   }
@@ -49,10 +49,18 @@ export class Pull {
       this.add('sol.jsonl', k.map((x) => [toSec(num(x.time)), g5(num(x.close))]));
     }
     const have = new Set(lines(this.f('pools.jsonl')).map((x) => x.m + x.t));
+    this.infos().catch((e) => { this.last = `infos: ${e.message}`; });
     await this.each('pools', this.rows.filter(([m, t]) => !have.has(m + t)), 2, async ([m, t]) => {
       const k = await this.api.candles(m, '1h', t - 2 * HOUR, t + 97 * HOUR, 'low');
       this.add('pools.jsonl', { m, t, c: k.map((x) => [Math.round((toSec(num(x.time)) - t) / HOUR), g5(num(x.open)), g5(num(x.high)), g5(num(x.low)), g5(num(x.close)), Math.round(num(x.volume) ?? num(x.amount) ?? 0)]).sort((a, b) => a[0] - b[0]) });
     });
+  }
+
+  // What kind of pool the coins that are not from pump.fun have, and their supply.
+  async infos() {
+    const have = new Set(lines(this.f('info.jsonl')).map((x) => x.m)), seen = new Set();
+    const todo = this.rows.slice(0, 4500).map((r) => r[0]).filter((m, i) => !seen.has(m) && seen.add(m) && !have.has(m) && (!/pump$/.test(m) || i % 12 === 0));
+    await this.each('infos', todo, 1, async (m) => this.add('info.jsonl', await this.info(m)));
   }
 
   async info(m) {
@@ -110,36 +118,15 @@ export class Pull {
     await this.each('tested', [...coins.keys()].filter((m) => !known.has(m)).sort(() => Math.random() - 0.5), 2, async (m) => this.add('tested.jsonl', await this.info(m)));
   }
 
-  // A file as packed text: 14 bits a character, so a page of it carries a lot.
-  async page(name, part, from, size) {
-    if (!/^[a-z0-9]+\.jsonl$/.test(name)) return 'no';
-    this.packs ??= new Map();
-    const key = `${name}:${from}`;
-    if (!this.packs.has(key) || !part) {
-      let raw;
-      if (name === 'wallets.jsonl') raw = this.wallets();
-      else { const f = [this.f(name), join(this.dir, '..', name)].find((x) => existsSync(x)); if (!f) return 'none'; raw = readFileSync(f, 'utf8').split('\n').slice(from).join('\n'); }
-      this.packs.clear(); this.packs.set(key, deflateRawSync(raw, { level: 9 }));
+  // A question, answered by the worker within the request.
+  ask(s) {
+    if (!this.worker) {
+      this.worker = new Worker(new URL('./pullstats.js', import.meta.url), { workerData: { dir: this.dir, feat: this.feat, sample: this.sampleFile }, resourceLimits: { maxOldGenerationSizeMb: 700 } });
+      this.wait = new Map();
+      this.worker.on('message', ({ id, r }) => { this.wait.get(id)?.(r); this.wait.delete(id); });
+      this.worker.on('error', (e) => { for (const f of this.wait.values()) f({ error: e.message }); this.worker = null; });
+      this.worker.unref();
     }
-    const b = this.packs.get(key), per = Math.floor((Math.min(size, 44_000) * 14) / 8 / 7) * 7, s = b.subarray(part * per, (part + 1) * per);
-    let out = `${b.length} ${s.length} ${Math.ceil(b.length / per)}\n`, acc = 0, bits = 0;
-    for (const x of s) { acc = (acc << 8) | x; bits += 8; if (bits >= 14) { bits -= 14; out += String.fromCharCode(0x4e00 + ((acc >> bits) & 0x3fff)); acc &= (1 << bits) - 1; } }
-    if (bits) out += String.fromCharCode(0x4e00 + ((acc << (14 - bits)) & 0x3fff));
-    return out;
-  }
-
-  // From the earlier collection: early buys of $200 or more by wallets that show up in two coins or more.
-  wallets() {
-    const rows = [], count = new Map(), coins = [];
-    const text = readFileSync(this.f('coins3.jsonl'), 'utf8').split('\n');
-    for (const l of text) {
-      let x; try { x = JSON.parse(l); } catch { continue; }
-      if (!x.c?.length) continue;
-      const t0 = x.c[0][0], i = coins.length, hi = (h) => x.c.filter((k) => k[0] < t0 + h * HOUR).reduce((a, k) => Math.max(a, k[2]), 0);
-      coins.push([x.m, t0, x.c[0][1], hi(1), hi(24), x.c[x.c.length - 1][4], x.c[x.c.length - 1][0] - t0]);
-      for (const w of x.w) if (!w[1] && w[2] > 0 && w[5] >= 200 && w[2] <= t0 + HOUR) { rows.push([w[0], i, w[2] - t0, w[3] ? w[3] - w[2] : -1, Math.round(w[5]), Math.round(w[6] ?? 0), w[7] + w[8], Math.round(w[11] ?? 0), /sniper/.test(w[13]) | (/bundler/.test(w[13]) << 1) | (/creator|dev/.test(w[13]) << 2) | (/sandwich/.test(w[13]) << 3) | (/smart_degen/.test(w[13]) << 4), w[15]]); count.set(w[0], (count.get(w[0]) || 0) + 1); }
-    }
-    const ids = new Map(), id = (a) => { if (!ids.has(a)) ids.set(a, ids.size); return ids.get(a); };
-    return [JSON.stringify(coins), ...rows.filter((r) => count.get(r[0]) >= 2).map((r) => JSON.stringify([id(r[0]), ...r.slice(1)])), JSON.stringify([...ids.keys()].map((a) => a.slice(0, 8)))].join('\n');
+    return new Promise((ok) => { const id = Math.random(); this.wait.set(id, ok); this.worker.postMessage({ id, s }); });
   }
 }

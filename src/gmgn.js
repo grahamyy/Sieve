@@ -48,7 +48,7 @@ export class Limiter {
         this.spent.push([now, weight]);
         this.tokens -= weight;
         queue.shift();
-        if (queue !== this.urgent) this.turn = queue !== this.low;
+        if (queue !== this.urgent) { this.n = (this.n || 0) + 1; this.turn = this.n % 3 !== 0; } // two in three turns
         resolve();
       } else await sleep(Math.ceil(((weight - this.tokens) / this.rate) * 1000));
     }
