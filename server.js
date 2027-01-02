@@ -14,6 +14,7 @@ import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
 import { Study } from './src/study.js';
+import { Lab, stat, quantiles, featureNames, parseFilter } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -50,6 +51,7 @@ store.data.rules = rules;
 const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
   : null;
+const lab = scanner && volume ? new Lab({ dir: join(volume, 'lab'), api: scanner.api, sample: root('./lab/sample.csv'), trades: () => scanner.trades.values() }) : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
 // Needed before sign-in so the iPhone can show the home screen icon.
@@ -170,6 +172,17 @@ async function handle(req, res) {
     const got = scanner.study.summary((s) => (!zone || s.reclaim || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
+  // The backtest's numbers. set 0 = design, 1 = check, 2 = final test (looked at once).
+  if (get && lab && pathname === '/api/lab') {
+    const q = (k) => searchParams.get(k);
+    if (!q('from')) return send(res, 200, { ...lab.status(), memMb: Math.round(process.memoryUsage().rss / 1e6) });
+    if (!allowed('lab', 200, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
+    const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
+    const rows = (q('from') === 'smart' ? lab.rowsSmart(rule) : lab.rowsPast(q('set') === null ? 0 : Number(q('set')), rule)).filter(parseFilter(q('f')));
+    const names = q('by') ? (q('by') === 'all' ? featureNames(rows) : q('by').split(',')) : [];
+    const extra = (q('also') || '').split(';').filter(Boolean).map((f) => [f, stat(rows.filter(parseFilter(f)))]);
+    return send(res, 200, { all: stat(rows), also: extra, by: Object.fromEntries(names.map((n) => [n, quantiles(rows, n, Number(q('k')) || 5)])) });
+  }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');
     const frame = searchParams.get('tf');
@@ -233,6 +246,7 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
+  if (lab) setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 60_000).unref();
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {

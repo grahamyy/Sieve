@@ -1,0 +1,144 @@
+// The backtest behind the Alpha screen. It fetches the old candles of coins picked by a
+// public data set at the time (so coins that died since are included), and of coins smart
+// wallets bought, then measures which signals came before good and bad outcomes.
+import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { cleanCandles, readChart, whatNext } from './chartread.js';
+import { num, toSec, nowSec, sleep, isMint, IGNORED_MINTS } from './util.js';
+
+const HOUR = 3600;
+const g5 = (x) => Number(x.toPrecision(5));
+const pack = (rows) => cleanCandles(rows).map((k) => [k.t, g5(k.o), g5(k.h), g5(k.l), g5(k.c), Math.round(k.v)]);
+const readLines = (file) => { try { return readFileSync(file, 'utf8').split('\n').flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } }); } catch { return []; } };
+
+export class Lab {
+  constructor({ dir, api, sample, trades }) {
+    Object.assign(this, { api, trades, dir });
+    mkdirSync(dir, { recursive: true });
+    this.fileA = join(dir, 'past.jsonl');
+    this.fileB = join(dir, 'smart.jsonl');
+    const [head, ...rows] = readFileSync(sample, 'utf8').trim().split('\n').map((l) => l.trim().split(','));
+    this.sample = rows.map((r) => Object.fromEntries(head.map((h, i) => [h, i ? (r[i] === '' ? undefined : Number(r[i])) : r[0]])));
+    this.a = new Map(readLines(this.fileA).map((x) => [`${x.m}:${x.t}`, JSON.stringify(x.c)])); // kept as text: far less memory
+    this.b = new Map(readLines(this.fileB).map((x) => [x.m, x]));
+    this.errors = 0; this.lastError = '';
+  }
+
+  status() { return { past: this.a.size, of: this.sample.length, empty: [...this.a.values()].filter((c) => c.length < 300).length, smart: this.b.size, errors: this.errors, lastError: this.lastError }; }
+
+  async collect(gapMs = 1700, smartCoins = 450) {
+    const smart = this.smartTodo(smartCoins);
+    const jobs = [];
+    const past = this.sample.filter((s) => !this.a.has(`${s.token_address}:${s.t}`));
+    // One in four requests goes to the smart-wallet coins until they are done.
+    while (past.length || smart.length) { jobs.push(...past.splice(0, 3).map((s) => ['a', s])); if (smart.length) jobs.push(['b', smart.shift()]); }
+    for (const [kind, job] of jobs) {
+      const began = Date.now();
+      try { await (kind === 'a' ? this.fetchPast(job) : this.fetchSmart(job)); } catch (e) {
+        this.errors++; this.lastError = e.message;
+        if (/Rate limited/.test(e.message)) await sleep(20_000);
+      }
+      await sleep(Math.max(0, gapMs - (Date.now() - began)));
+    }
+  }
+
+  async fetchPast(s) {
+    const c = pack(await this.api.candles(s.token_address, '15m', s.t - 48 * HOUR, s.t + 25 * HOUR, true));
+    this.a.set(`${s.token_address}:${s.t}`, JSON.stringify(c));
+    appendFileSync(this.fileA, `${JSON.stringify({ m: s.token_address, t: s.t, c })}\n`);
+  }
+
+  // Coins with live smart-wallet buys old enough to know what came next, in a fixed shuffled order.
+  smartTodo(max) {
+    const by = new Map();
+    for (const t of this.trades()) {
+      if (t.side === 'hold' || !isMint(t.base_address) || IGNORED_MINTS.has(t.base_address)) continue;
+      if (!by.has(t.base_address)) by.set(t.base_address, []);
+      by.get(t.base_address).push([toSec(num(t.timestamp)), t.side === 'buy' ? 1 : -1, Math.round(num(t.amount_usd) || 0), t.maker.slice(0, 8)]);
+    }
+    const old = nowSec() - 7 * HOUR;
+    const key = (m) => [...m].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+    return [...by].filter(([m, l]) => !this.b.has(m) && l.some((x) => x[1] === 1 && x[0] < old && x[2] >= 100))
+      .sort((a, b) => key(a[0]) - key(b[0])).slice(0, Math.max(0, max - this.b.size)).map(([m, l]) => ({ m, l: l.sort((x, y) => x[0] - y[0]) }));
+  }
+
+  async fetchSmart({ m, l }) {
+    const now = nowSec();
+    const x = { m, l, at: now, c: pack(await this.api.candles(m, '15m', now - 70 * HOUR, now, true)) };
+    this.b.set(m, x);
+    appendFileSync(this.fileB, `${JSON.stringify(x)}\n`);
+  }
+
+  // One row per past entry: what was known then, and what came next.
+  rowsPast(set, rule) {
+    const ruleKey = JSON.stringify(rule ?? {});
+    if (this.cached?.key !== ruleKey || this.cached.size !== this.a.size) {
+      const rows = [];
+      for (const s of this.sample) {
+        const raw = this.a.get(`${s.token_address}:${s.t}`);
+        if (!raw) continue;
+        const c = cleanCandles(JSON.parse(raw));
+        const f = readChart(c, s.t), y = f && whatNext(c, s.t, rule);
+        if (!f || !y) continue;
+        const tx = s.buys_1h + s.sells_1h;
+        rows.push({
+          set: s.set, mint: s.token_address, t: s.t, ...f,
+          age: s.age_hours, liq: s.liquidity_usd, turnover: s.volume_24h_usd / s.liquidity_usd, tx, buyShare: s.buys_1h / tx,
+          ticket: s.volume_24h_usd / 24 / tx, lp: s.lp_locked, top10: s.top10_pct, holders: s.holders, insider: s.insider_pct,
+          bundler: s.bundler_pct, fresh: s.fresh_wallet_pct, dev: s.dev_pct, r24: s.r24h, y,
+        });
+      }
+      this.cached = { key: ruleKey, size: this.a.size, rows };
+    }
+    return this.cached.rows.filter((r) => set === undefined || r.set === set);
+  }
+
+  // One row per coin-hour in which smart wallets were buying, and a comparison hour when they were not.
+  rowsSmart(rule) {
+    const rows = [];
+    for (const { m, l, c: raw, at } of this.b.values()) {
+      const c = cleanCandles(raw);
+      const first = l[0][0];
+      for (let t = Math.ceil((first + 60) / HOUR) * HOUR; t <= at - (rule?.hours ?? 6) * HOUR; t += HOUR) {
+        const f = readChart(c, t), y = f && whatNext(c, t, { hours: 6, ...rule });
+        if (!f || !y || f.active < 0.5) continue;
+        const win = (h) => l.filter((x) => x[0] >= t - h * HOUR && x[0] < t);
+        const w1 = win(1), w4 = win(4);
+        const buyers = (w) => new Set(w.filter((x) => x[1] === 1 && x[2] >= 50).map((x) => x[3])).size;
+        const sellers = (w) => new Set(w.filter((x) => x[1] === -1).map((x) => x[3])).size;
+        const usd = (w, side) => w.filter((x) => x[1] === side).reduce((a, x) => a + x[2], 0);
+        rows.push({ mint: m, t, ...f, buyers1: buyers(w1), buyers4: buyers(w4), sellers4: sellers(w4), net4: usd(w4, 1) - usd(w4, -1),
+          lean4: w4.length ? (usd(w4, 1) - usd(w4, -1)) / (usd(w4, 1) + usd(w4, -1) || 1) : undefined, y });
+      }
+    }
+    return rows;
+  }
+}
+
+// ---- Numbers ----
+
+const r3 = (x) => (Number.isFinite(x) ? Math.round(x * 1000) / 1000 : null);
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
+const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.floor(s.length / 2)] : null; };
+// n, coins, share that hit the target first, share that halved, average and typical result after costs.
+export const stat = (rows) => [rows.length, new Set(rows.map((r) => r.mint)).size, r3(mean(rows.map((r) => r.y.good))), r3(mean(rows.map((r) => (r.y.fEnd <= -0.5 ? 1 : 0)))),
+  r3(mean(rows.map((r) => r.y.net))), r3(median(rows.map((r) => r.y.net))), r3(mean(rows.map((r) => (r.y.up >= 1 ? 1 : 0))))];
+
+export function quantiles(rows, name, k = 5) {
+  const have = rows.filter((r) => Number.isFinite(r[name]));
+  const s = have.map((r) => r[name]).sort((a, b) => a - b);
+  const cuts = [...new Set(Array.from({ length: k - 1 }, (_, i) => s[Math.floor(((i + 1) * s.length) / k)]))];
+  const out = [];
+  let lo = -Infinity;
+  for (const hi of [...cuts, Infinity]) { const q = have.filter((r) => r[name] >= lo && r[name] < hi); if (q.length) out.push([Number.isFinite(lo) ? g5(lo) : 'min', ...stat(q)]); lo = hi; }
+  return out;
+}
+
+const SKIP = new Set(['set', 'mint', 't', 'y', 'price', 'high', 'low', 'floor', 'vwap', 'r24']);
+export const featureNames = (rows) => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !SKIP.has(k));
+
+// A filter like "age>24,ret1<0.1,liq>20000".
+export function parseFilter(text) {
+  const parts = String(text || '').split(',').filter(Boolean).map((p) => { const m = p.match(/^([A-Za-z0-9]+)(>|<)(-?[\d.]+)$/); if (!m) throw new Error(`Bad filter ${p}`); return [m[1], m[2], Number(m[3])]; });
+  return (r) => parts.every(([k, op, v]) => (op === '>' ? r[k] > v : r[k] < v));
+}
