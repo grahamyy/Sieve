@@ -78,7 +78,7 @@ test('an Alpha sweep lists a clean high scorer with its plan, turns low scorers 
   const low = make(winnerFile(tiny([50])));
   await low.run('alpha');
   assert.equal(low.status.alpha.error, undefined);
-  assert.ok(!store.data.signals.length && low.rejects.alpha.some((r) => /Winner score/.test(r.reasons[0])));
+  assert.ok(!store.data.signals.length && low.rejects.alpha.some((r) => /Alpha score/.test(r.reasons[0])));
   const scanner = make(winnerFile());
   await scanner.run('alpha');
   assert.equal(scanner.status.alpha.error, undefined);

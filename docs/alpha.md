@@ -1,4 +1,6 @@
-# The Alpha score: how it was made and tested
+# The first Alpha score (Jan 1, 2027)
+
+Replaced on Jan 2 by the score in [winner.md](winner.md). Still worked out live so the two can be compared.
 
 **In short:** a high score has meant far fewer collapses. It has not meant more winners, and
 it has not been shown to make money.
