@@ -30,6 +30,7 @@ test('lab: a wallet that leads winners is found walking forward, and only from f
   const all = await ask('of=hours&set=0&by=all&first=1');
   assert.ok(all.by.ret4 && all.by.lin);
   assert.ok((await ask('of=pulls&set=0')).all.n > 100);
+  assert.ok((await ask('of=young&set=0')).all.n > 50);
   const m = await ask('of=learn&on=0&test=0&trees=20&min=5&l2=2'); assert.ok(m.auc.good > 0.9, JSON.stringify(m).slice(0, 300));
   const live = new Lab({ dir, api: {}, sample: join(dir, 'coins.csv') });
   live.job(new URLSearchParams('job=a&of=buys&set=0'));

@@ -74,6 +74,22 @@ export function hourRows(s, coin) {
 }
 
 const SKIP = ['mint', 't', 'set', 'price', 'high', 'low', 'floor', 'vwap', 'y'];
+// Young coins, half an hour to three hours old, for the New screen.
+export function youngRows(s, coin) {
+  const c = unpack(coin.c), rows = [];
+  if (!c.length) return rows;
+  const open = c[0].t, end = s.launch + 100 * HOUR;
+  for (let t = Math.ceil(Math.max(open + HOUR / 2, s.seen) / 1800) * 1800; t <= open + 3 * HOUR && t + 24 * HOUR <= end; t += 1800) {
+    const k = c.filter((x) => x.t + BAR <= t), last = k[k.length - 1];
+    if (!last || t - last.t > 2 * BAR) continue;
+    const mc = last.c * 1e9, hour = k.filter((x) => x.t >= t - HOUR), hourUsd = hour.reduce((a, x) => a + x.v, 0), high = Math.max(...k.map((x) => x.h)), low = Math.min(...k.slice(1).map((x) => x.l), last.l);
+    if (mc < 8000 || hourUsd < 5000) continue;
+    const before = k.filter((x) => x.t < t - 1800).pop();
+    rows.push({ mint: s.m, t, set: setOf(s), ageH: (t - open) / HOUR, mc, hourUsd, turnover: hourUsd / mc, fromHigh: last.c / high - 1, fromLow: last.c / low - 1, ret30: before ? last.c / before.c - 1 : undefined, last15: last.c / last.o - 1, swing: mean(k.slice(-4).map((x) => (x.h - x.l) / x.c)), volTrend: hourUsd ? last.v / (hourUsd / Math.min(4, hour.length)) : undefined });
+  }
+  return rows;
+}
+
 export function parseFilter(text) {
   const parts = String(text || '').split(',').filter(Boolean).map((p) => { const m = p.match(/^([A-Za-z0-9]+)(>|<)(-?[\d.]+)$/); if (!m) throw new Error(`Bad filter ${p}`); return [m[1], m[2], Number(m[3])]; });
   return (r) => parts.every(([k, op, v]) => (op === '>' ? r[k] >= v : r[k] < v));
