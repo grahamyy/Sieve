@@ -9,7 +9,7 @@ import { analyzeRetrace, joinCandles } from './lanes.js';
 import { oldRetrace } from './oldretrace.js';
 import { CONFIG } from '../config.js';
 import { num, toSec, nowSec, sleep } from './util.js';
-import { hourRows, youngRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf } from './labfit.js';
+import { hourRows, youngRows, winnerRows, unpack, outcome, trades, walk, addWallets, parseFilter, firstOnly, stat, buckets, names, auc, setOf, spread } from './labfit.js';
 
 const WALLET_NAMES = ['goodShare', 'good4Share', 'own4', 'lead4', 'led4', 'ownAll', 'leadAll', 'leadHold', 'ownHold', 'stay', 'badShare', 'provHold', 'prov1', 'prov4', 'provSum', 'sum4'];
 const HOUR = 3600, SPAN = 100 * HOUR;
@@ -69,20 +69,21 @@ export class Lab {
   // ---- Reading it ----
   // Built once for the coins collected so far; asked for again only with &new=1.
   async build() {
-    const list = this.sample.filter((s) => this.coins.has(s.m)), rows = [], young = [], charts = new Map();
+    const list = this.sample.filter((s) => this.coins.has(s.m)), rows = [], young = [], win = [], charts = new Map();
     for (let i = 0; i < list.length; i++) {
       const s = list[i], x = this.coins.get(s.m);
       charts.set(s.m, unpack(x.c));
       for (const r of hourRows(s, x)) rows.push(r);
       for (const r of youngRows(s, x)) young.push(r);
+      for (const r of winnerRows(s, x)) win.push(r);
       if (i % 10 === 9) await sleep(1); // let the live app answer in between
     }
     const all = trades(list, this.coins);
     // Wallets on GMGN's smart money feed these days, to see how their past buys did.
     try { const gm = new Set(readFileSync(join(this.dir, '..', 'trades.jsonl'), 'utf8').split('\n').map((l) => l.match(/"maker":"(\w+)"/)?.[1])); for (const x of all) x.gm = gm.has(x.a) ? 1 : 0; } catch { /* no feed saved */ }
     const { evs, finish } = walk(all, charts);
-    addWallets(rows, evs); addWallets(young, evs);
-    this.built = { at: nowSec(), coins: list.length, rows, young, evs, charts, finish, list };
+    addWallets(rows, evs); addWallets(young, evs); addWallets(win, evs);
+    this.built = { at: nowSec(), coins: list.length, rows, young, win, evs, charts, finish, list };
   }
 
   // The live .786 rule run over every hour of every coin, old rule and new, as it would have seen them.
@@ -114,7 +115,7 @@ export class Lab {
   // Learn on some sets, rank another. &drop= leaves numbers out, &only= keeps a few.
   async learn(q) {
     if (!this.built || q.get('new')) await (this.building ??= this.build().finally(() => { this.building = null; }));
-    const { charts } = this.built, rows = q.get('on2') === 'young' ? this.built.young : this.built.rows, rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
+    const { charts } = this.built, rows = this.built[{ young: 'young', win: 'win' }[q.get('on2')] ?? 'rows'].filter((r) => !q.get('every') || Math.floor(r.t / HOUR) % +q.get('every') === 0), rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
     const on = (q.get('on') || '0').split('+').map(Number), test = (q.get('test') || '1').split('+').map(Number), keep = parseFilter(q.get('filter'));
     if ([...on, ...test].includes(2) && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');
     const lag = +(q.get('lag') || 0), mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), r.t + lag, rule) });
@@ -126,7 +127,7 @@ export class Lab {
     delete model.fitted;
     for (const r of [...train, ...held]) r.p = guess(model, r);
     const cut = (share) => { const s = train.map((r) => r.p).sort((a, b) => b - a); return s[Math.floor(s.length * share)]; };
-    const top = (list) => Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, stat(firstOnly(list.filter((r) => r.p >= cut(x))))]).concat([['all', stat(firstOnly(list))]]));
+    const top = (list) => Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, ((l) => ({ ...stat(l), sure: spread(l), sureHit: spread(l, (r) => r.y.good) }))(firstOnly(list.filter((r) => r.p >= cut(x))))]).concat([['all', stat(firstOnly(list))]]));
     if (q.get('keep')) { this.models ??= {}; this.models[q.get('keep')] = { model, cuts: Object.fromEntries([0.5, 0.2, 0.1, 0.05, 0.02].map((x) => [x, cut(x)])), use }; }
     return { trained: train.length, coins: new Set(train.map((r) => r.mint)).size, tested: held.length, testCoins: new Set(held.map((r) => r.mint)).size,
       auc: { good: auc(held, (r) => r.p, (r) => r.y.good), x2: auc(held, (r) => r.p, (r) => r.y.up >= 1), half: auc(held, (r) => r.p, (r) => r.y.fEnd <= -0.5) }, weight: weightOf(model).slice(0, 25), train: q.get('both') ? top(train) : undefined, test: top(held) };
@@ -158,12 +159,12 @@ export class Lab {
       const best = book.best(1798000000, { max: 1000, days: 400 });
       return { wallets: size, kept: book.size, proven: best.length, active: book.best(1798000000, { max: 1000, days: 10 }).length, top: best.slice(0, 8), norm: book.norm.map((b) => +(b.net / b.n).toFixed(3)) };
     }
-    const { rows, young, evs, charts } = this.built;
+    const { rows, young, win, evs, charts } = this.built;
     const kind = q.get('of') || 'hours', set = q.get('set') ?? '0';
     if (set.includes('2') && q.get('final') !== 'yes') throw new Error('Set 2 is for the final test');
     const sets = set.split('+').map(Number), rule = { hours: +(q.get('hours') || 24), target: +(q.get('target') || 1), stop: +(q.get('stop') || 0.5) };
     const keep = parseFilter(q.get('filter'));
-    let got = (kind === 'buys' ? evs : kind === 'pulls' ? await this.pulls(q) : kind === 'young' ? young : rows).filter((r) => sets.includes(r.set) && keep(r));
+    let got = (kind === 'buys' ? evs : kind === 'pulls' ? await this.pulls(q) : kind === 'young' ? young : kind === 'win' ? win : rows).filter((r) => sets.includes(r.set) && keep(r));
     const lag = +(q.get('lag') || 0);
     const mark = (r) => ({ ...r, y: outcome(charts.get(r.mint), kind === 'buys' ? r.start + 900 + lag : r.t + lag, rule) });
     got = got.filter((r) => charts.has(r.mint));

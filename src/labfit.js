@@ -3,6 +3,7 @@
 import { readChart } from './chartread.js';
 import { buyerFacts, WalletBook } from './wallets.js';
 import { outcome } from './history.js';
+import { winnerFacts } from './winner.js';
 export { outcome };
 
 const HOUR = 3600, BAR = 900;
@@ -57,6 +58,22 @@ export function hourRows(s, coin) {
   return rows;
 }
 
+// The same hours as the live winner score would read them: 25 hours of 15-minute candles, hourly before.
+export function winnerRows(s, coin) {
+  const c = unpack(coin.c), rows = [];
+  if (c.length < 12) return rows;
+  const hours = [], end = s.launch + 100 * HOUR;
+  for (const k of c) { const t = Math.floor(k.t / HOUR) * HOUR; let h = hours[hours.length - 1]; if (h?.t !== t) hours.push(h = { t, o: k.o, h: k.h, l: k.l, c: k.c, v: 0 }); h.h = Math.max(h.h, k.h); h.l = Math.min(h.l, k.l); h.c = k.c; h.v += k.v; }
+  for (let t = Math.ceil(Math.max(c[0].t + 3 * HOUR, s.seen) / HOUR) * HOUR; t + 24 * HOUR <= end; t += HOUR) {
+    const recent = c.filter((k) => k.t + BAR <= t && k.t > t - 25 * HOUR), last = recent[recent.length - 1];
+    if (!last || t - last.t > 3 * BAR || last.c * 1e9 < 15_000) continue;
+    const f = winnerFacts(recent, hours, t, c[0].t);
+    if (!f || f.vol1 < 1000) continue;
+    rows.push({ mint: s.m, t, set: setOf(s), ...f });
+  }
+  return rows;
+}
+
 const SKIP = ['mint', 't', 'set', 'price', 'high', 'low', 'floor', 'vwap', 'y'];
 // Young coins, half an hour to three hours old, for the New screen.
 export function youngRows(s, coin) {
@@ -88,6 +105,14 @@ export const stat = (rows) => {
   const nets = rows.map((r) => r.y.net).sort((a, b) => a - b), ends = rows.map((r) => Math.min(r.y.fEnd, 20) - 0.04);
   return { n: rows.length, coins: new Set(rows.map((r) => r.mint)).size, good: r3(mean(rows.map((r) => r.y.good))), x2: r3(mean(rows.map((r) => +(r.y.up >= 1)))), x4: r3(mean(rows.map((r) => +(r.y.up >= 3)))), half: r3(mean(rows.map((r) => +(r.y.fEnd <= -0.5)))), net: r3(mean(nets)), med: r3(median(nets)), hold: r3(mean(ends)) };
 };
+// How sure: the average of the picks redrawn 500 times, coin by coin (5th, 95th percentile).
+export function spread(rows, pick = (r) => r.y.net, draws = 500) {
+  const by = new Map(); for (const r of rows) { const a = by.get(r.mint) ?? [0, 0]; a[0] += pick(r); a[1]++; by.set(r.mint, a); }
+  const g = [...by.values()], out = []; if (g.length < 5) return null;
+  let s = 7; const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let d = 0; d < draws; d++) { let a = 0, n = 0; for (let i = 0; i < g.length; i++) { const x = g[Math.floor(rnd() * g.length)]; a += x[0]; n += x[1]; } out.push(a / n); }
+  out.sort((a, b) => a - b); return [r3(out[Math.floor(draws * 0.05)]), r3(out[Math.floor(draws * 0.95)])];
+}
 export function buckets(rows, name, cuts, k = 5) {
   const have = rows.filter((r) => Number.isFinite(r[name]));
   const s = have.map((r) => r[name]).sort((a, b) => a - b);

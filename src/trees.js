@@ -1,5 +1,6 @@
 // Small boosted decision trees, no libraries. Learns to rank rows by `target` from many weak
 // yes/no questions. A coin sampled many times counts as one coin.
+export { guess } from './winner.js';
 const BINS = 16;
 
 export async function grow(rows, names, target, { trees = 120, depth = 3, rate = 0.06, minCoins = 40, l2 = 20, sub = 0.7, cols = 0.6, seed = 11, pause = async () => {} } = {}) {
@@ -51,16 +52,6 @@ export async function grow(rows, names, target, { trees = 120, depth = 3, rate =
   return { base: Math.round(base * 1e5) / 1e5, trees: out, fitted: pred };
 }
 
-// Left when the number is missing or below the cut; "only missing" cuts send every known number right.
-export function guess(model, r) {
-  let sum = model.base;
-  for (const t of model.trees) {
-    let k = 0;
-    while (t[k].length > 1) { const [n, cut, onlyMissing] = t[k], v = r[n]; k = !Number.isFinite(v) ? 2 * k + 1 : onlyMissing ? 2 * k + 2 : v < cut ? 2 * k + 1 : 2 * k + 2; }
-    sum += t[k][0];
-  }
-  return sum;
-}
 export function weightOf(model) {
   const by = {}; for (const t of model.trees) for (const q of t) if (q && q.length > 1) by[q[0]] = (by[q[0]] || 0) + q[3];
   const all = Object.values(by).reduce((a, b) => a + b, 0) || 1;
