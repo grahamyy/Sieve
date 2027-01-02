@@ -178,6 +178,15 @@ async function handle(req, res) {
   // The backtest's numbers. set 0 = design, 1 = check, 2 = final test (looked at once).
   if (get && lab && pathname === '/api/lab') {
     const q = (k) => searchParams.get(k);
+    if (q('shape')) { // how much history came back for each past entry: candles, first and last hour from the entry, age
+      const out = lab.sample.flatMap((s) => { const raw = lab.a.get(`${s.token_address}:${s.t}`); if (!raw) return []; const c = JSON.parse(raw); return [[c.length, c.length ? Math.round((c[0][0] - s.t) / 360) / 10 : null, c.length ? Math.round((c[c.length - 1][0] - s.t) / 360) / 10 : null, s.age_hours]]; });
+      return send(res, 200, { shape: out.slice(0, 60) });
+    }
+    if (q('probe')) { // one direct request: mint, hours back from, hours back to, resolution
+      const [mint, from, to, tf] = q('probe').split(','); const now = Number(q('now')) || nowSec();
+      const c = await scanner.api.candles(mint, tf || '15m', now - from * 3600, now - to * 3600, true);
+      return send(res, 200, { n: c.length, first: c[0], last: c[c.length - 1] });
+    }
     if (q('fields')) { // what GMGN sends for one coin: needed to match live numbers to tested ones
       const row = [...scanner.listings.values()].sort((a, b) => (b.volume || 0) - (a.volume || 0))[Number(q('fields')) || 0];
       return send(res, 200, { row, info: await scanner.api.info(row.address) });
