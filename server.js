@@ -13,11 +13,9 @@ import { keyLink } from './src/keylink.js';
 import { ASSETS } from './src/assets.js';
 import { isMint, sleep, nowSec } from './src/util.js';
 import { TradeLog } from './src/tradelog.js';
-import { SETUPS } from './src/chartread.js';
 import { MODEL } from './src/alphamodel.js';
-import { alphaScore } from './src/alpha.js';
+import { alphaPlan } from './src/alpha.js';
 import { Study } from './src/study.js';
-import { Lab, stat, quantiles, featureNames, parseFilter, fitCard, cardScore, auc } from './src/lab.js';
 import { FIELDS, applyRules, mergeRules, shows, valuesOf, upgradeRules, withoutPage } from './src/filters.js';
 
 const root = (p) => fileURLToPath(new URL(p, import.meta.url));
@@ -51,10 +49,11 @@ const rules = mergeRules(CONFIG, upgradeRules(store.data.rules), {}).changed;
 const live = structuredClone(CONFIG);
 applyRules(live, CONFIG, rules);
 store.data.rules = rules;
+// Picks made in the first minutes, before the exit rule was settled, follow the settled one.
+for (const s of store.data.signals) if (s.lane === 'alpha' && !s.result && s.entry > 0) s.plan = alphaPlan(s.entry);
 const scanner = key && !LOCKED
   ? new Scanner({ api: makeApi(), dex: makeDex(), store, config: live, notify: notifier.signal, tradeLog: new TradeLog(join(dirname(store.file), 'trades.jsonl')), study: new Study(join(dirname(store.file), 'study3.jsonl')) })
   : null;
-const lab = scanner && volume ? new Lab({ dir: join(volume, 'lab'), api: scanner.api, sample: root('./lab/sample.csv'), trades: () => scanner.trades.values() }) : null;
 const setup = scanner ? null : (LOCKED ? lockedPage : setupPage)(keyLink());
 
 // Needed before sign-in so the iPhone can show the home screen icon.
@@ -176,62 +175,6 @@ async function handle(req, res) {
     const got = scanner.study.summary((s) => (!zone || s.reclaim || (s.retrace >= live.retrace.zoneLow && s.retrace <= live.retrace.zoneHigh)) && (!liveOnly || s.live));
     return send(res, 200, part ? { all: got.all, coins: got.coins, [part]: got.tables[part] } : got);
   }
-  // The backtest's numbers. set 0 = design, 1 = check, 2 = final test (looked at once).
-  if (get && lab && pathname === '/api/lab') {
-    const q = (k) => searchParams.get(k);
-    if (q('shape')) { // how much history came back for each past entry: candles, first and last hour from the entry, age
-      const out = lab.sample.flatMap((s) => { const raw = lab.a.get(`${s.token_address}:${s.t}`); if (!raw) return []; const c = JSON.parse(raw); return [[c.length, c.length ? Math.round((c[0][0] - s.t) / 360) / 10 : null, c.length ? Math.round((c[c.length - 1][0] - s.t) / 360) / 10 : null, s.age_hours]]; });
-      return send(res, 200, { shape: out.slice(0, 60) });
-    }
-    if (q('probe')) { // one direct request: mint, hours back from, hours back to, resolution
-      const [mint, from, to, tf] = q('probe').split(','); const now = Number(q('now')) || nowSec();
-      const c = await scanner.api.candles(mint, tf || '15m', now - from * 3600, now - to * 3600, true);
-      return send(res, 200, { n: c.length, first: c[0], last: c[c.length - 1] });
-    }
-    if (q('fields')) { // what GMGN sends for one coin: needed to match live numbers to tested ones
-      const row = [...scanner.listings.values()].sort((a, b) => (b.volume || 0) - (a.volume || 0))[Number(q('fields')) || 0];
-      return send(res, 200, { row, info: await scanner.api.info(row.address) });
-    }
-    if (!q('from')) return send(res, 200, { ...lab.status(), memMb: Math.round(process.memoryUsage().rss / 1e6) });
-    if (!allowed('lab', 400, 600_000)) return send(res, 429, { error: 'Wait a few minutes' });
-    const rule = q('rule') ? Object.fromEntries(q('rule').split(',').map((p) => p.split(':')).map(([k, v]) => [k, Number(v)])) : undefined;
-    const rows = (q('from') === 'smart' ? lab.rowsSmart(rule) : lab.rowsPast(q('set') === null ? 0 : Number(q('set')), rule)).filter(parseFilter(q('f')));
-    if (q('final')) { // the live scorecard itself, run over past coins
-      const rows = lab.rowsPast(Number(q('final')), rule).map((r) => ({ ...r, score: alphaScore(r).score }));
-      const at = (lo, hi) => stat(rows.filter((r) => r.score >= lo && r.score < hi));
-      return send(res, 200, {
-        all: stat(rows), auc: { good: auc(rows, (r) => r.score, (r) => r.y.good), crash: auc(rows, (r) => -r.score, (r) => (r.y.fEnd <= -0.5 ? 1 : 0)) },
-        bands: [[1, 20], [20, 40], [40, 60], [60, 70], [70, 80], [80, 90], [90, 101]].map(([a, b]) => [a, ...at(a, b)]),
-        over: [50, 60, 70, 75, 80, 85, 90].map((a) => [a, ...at(a, 101)]),
-        others: { ...Object.fromEntries(Object.entries(SETUPS).map(([k, is]) => [k, stat(rows.filter(is))])), busiest: stat([...rows].sort((a, b) => b.turnover * b.liq - a.turnover * a.liq).slice(0, Math.floor(rows.length / 5))), gainers: stat([...rows].sort((a, b) => (b.ch24 ?? -9) - (a.ch24 ?? -9)).slice(0, Math.floor(rows.length / 5))), oldest: stat([...rows].sort((a, b) => b.age - a.age).slice(0, Math.floor(rows.length / 5))) },
-      });
-    }
-    if (q('fit')) { // learn on set 0, show how it does on set 0 and set 1
-      const keep = parseFilter(q('f'));
-      const sets = [0, 1].map((s) => lab.rowsPast(s, rule).filter(keep));
-      if (q('join')) sets[0] = [...sets[0], ...sets[1]]; // once the choices are made, learn from both
-      const labels = { good: (r) => r.y.good, crash: (r) => (r.y.fEnd <= -0.5 ? 1 : 0) };
-      const use = q('use') ? q('use').split(',') : featureNames(sets[0]).filter((n) => !(q('drop') || '').split(',').includes(n));
-      const opt = { l2: Number(q('l2')) || 12, k: Number(q('k')) || 5 };
-      const out = {}, cards = {};
-      for (const [name, label] of Object.entries(labels)) {
-        const off = q('market') ? (r) => r[name === 'good' ? 'mkGood' : 'mkCrash'] : () => 0;
-        const m = fitCard(sets[0], use, label, { ...opt, offset: off });
-        cards[name] = m.card;
-        out[name] = { auc: sets.map((rows) => auc(rows, (r) => cardScore(m.card, r) + off(r), label)), ...(q('show') ? m : {}) };
-      }
-      const mix = Number(q('mix') ?? 1);
-      const total = (r) => cardScore(cards.good, r) - mix * cardScore(cards.crash, r) + (q('market') ? r.mkGood - mix * r.mkCrash : 0);
-      const ranked = sets.map((rows) => quantiles(rows.map((r) => ({ ...r, total: total(r) })), 'total', Number(q('bands')) || 5));
-      const totals = sets[0].map(total).sort((a, b) => a - b);
-      const scale = Array.from({ length: 21 }, (_, i) => Math.round(totals[Math.min(totals.length - 1, Math.floor((i * totals.length) / 20))] * 100) / 100);
-      return send(res, 200, { base: sets.map(stat), ...out, scale, design: ranked[0], check: ranked[1] });
-    }
-    const names = q('by') ? (q('by') === 'all' ? featureNames(rows) : q('by').split(',')) : [];
-    if (q('setups')) return send(res, 200, { all: stat(rows), setups: Object.fromEntries(Object.entries(SETUPS).map(([k, is]) => [k, stat(rows.filter(is))])) });
-    const extra = (q('also') || '').split(';').filter(Boolean).map((f) => [f, stat(rows.filter(parseFilter(f)))]);
-    return send(res, 200, { all: stat(rows), also: extra, by: Object.fromEntries(names.map((n) => [n, quantiles(rows, n, Number(q('k')) || 5)])) });
-  }
   if (get && pathname === '/api/chart') {
     const mint = searchParams.get('mint');
     const frame = searchParams.get('tf');
@@ -295,7 +238,6 @@ createServer((req, res) => handle(req, res).catch((e) => {
   console.log(`Sieve running on port ${PORT}`);
   if (!scanner) return console.log('No GMGN_API_KEY yet: open the app for setup steps.');
   scanner.start();
-  if (lab) setTimeout(() => lab.collect().catch((e) => console.error(`[lab] ${e.message}`)), 15_000).unref();
   // The open page cannot show or change these, so report one and learn the other here.
   if (OPEN && process.env.NTFY_TOPIC) console.log(`ntfy topic (keep private): ${process.env.NTFY_TOPIC}`);
   if (OPEN && !store.data.wallets.length) {

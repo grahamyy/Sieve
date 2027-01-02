@@ -1,16 +1,17 @@
 # Sieve
 
-A Solana memecoin scanner with three setups and one safety gate.
+A Solana memecoin scanner with a tested score, three setups and one safety gate.
 
 | Tab | What fires it |
 | --- | --- |
+| Alpha | Busy coins ranked by a score built on real past coins: a high score has meant far fewer collapses, not more winners. See docs/alpha.md |
 | Smart buys | A smart money wallet bought $100+ in the last 36 hours and still holds 80%+. Newest first; phone alerts need 2+ wallets and a buy under an hour old |
 | .786 | $5k+ daily volume, ran 2x+, pulled back to the 0.786 retracement, and went quiet. $50k+ is highlighted and listed first |
 | New <100k | Under 3 hours old, under $100k, with real 1h volume, trades, holders and buyers |
 
 ## Safety gate (every alert must pass)
 
-Each screen (Smart buys, .786, New <100k, Check) has its own copy of these limits in its
+Each screen (Alpha, Smart buys, .786, New <100k, Check) has its own copy of these limits in its
 Filters panel, so changing one screen leaves the others alone.
 
 Rejects: any wallet over 5%, top 10 over 30%, heavy bundling, wallets sharing one funder,

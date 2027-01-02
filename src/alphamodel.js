@@ -1,4 +1,4 @@
-// The Alpha scorecard. Every number here comes from the backtest (see lab/README.md): each
+// The Alpha scorecard. Every number here comes from the backtest (see docs/alpha.md): each
 // step a coin's number falls in earns or costs points. Nothing was set by feel.
 import { MARKET } from './marketcard.js';
 
@@ -34,14 +34,34 @@ const CHART = {
 
 export const MODEL = {
   ready: true,
-  target: 0.5, stop: 0.3, hours: 24,
+  // Chosen on the first two sets: coins with a good score swing widely, and a 30% stop sold them
+  // in dips they came back from.
+  target: 1, stop: 0.5, hours: 24,
   market: MARKET, chart: CHART, mix: 1,
   // Total points at every 5% of those coins, lowest to highest: turns points into 0-100.
   scale: [-2.88, -1.7, -1.3, -0.97, -0.67, -0.42, -0.24, -0.07, 0.11, 0.31, 0.48, 0.64, 0.85, 1.04, 1.25, 1.48, 1.71, 1.93, 2.19, 2.56, 4.35],
-  // How each named chart setup did on the same coins: how many, and how often the target came first.
+  // How each named chart setup did on those coins: how many, and how often they gained 50%
+  // before losing 30% (27% of all of them did).
   setups: {
     pullback: { n: 142, hit: 0.317 }, base: { n: 288, hit: 0.135 }, trendDip: { n: 132, hit: 0.167 }, breakout: { n: 72, hit: 0.278 },
     chase: { n: 366, hit: 0.333 }, painted: { n: 106, hit: 0.142 }, falling: { n: 116, hit: 0.345 },
   },
-  bands: [], base: null,
+  // The last set, never used to build the score: 692 entries in 562 coins, Dec 15 to 27, 2026.
+  // n = entries, hit = doubled before halving, crash = ended the day down by half or more,
+  // net = average result of the exit rule after 4% costs.
+  base: { n: 692, hit: 0.175, crash: 0.431, net: -0.163 },
+  bands: [
+    { from: 1, name: 'Under 60', n: 409, hit: 0.162, crash: 0.577, net: -0.266 },
+    { from: 60, name: '60 to 79', n: 148, hit: 0.257, crash: 0.291, net: 0.048 },
+    { from: 80, name: '80 and up', n: 135, hit: 0.126, crash: 0.141, net: -0.083 },
+  ],
+  tested: {
+    about: 'The score was built on coins from Nov 16 to Dec 14, then tried on 692 later entries (562 coins, Dec 15 to 27) it had never seen, dead coins included. Each was bought at the next trade and sold at +100%, at −50%, or after 24 hours, less 4% in costs.',
+    notes: [
+      'What held up: a high score means far fewer collapses.',
+      'What did not: it does not pick more winners. Coins scoring 80 and up doubled less often than the rest, and still lost money on average.',
+      'The good result for 60 to 79 did not show up in the earlier sets, so treat it as luck until your own Results say otherwise.',
+      'Your safety limits were not part of this test, because past holder lists cannot be fetched.',
+    ],
+  },
 };

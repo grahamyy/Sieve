@@ -57,9 +57,9 @@ test('an Alpha sweep lists a clean coin with its plan, turns the bundled one awa
   assert.equal(scanner.status.alpha.error, undefined);
   const s = store.data.signals.find((x) => x.mint === MINTS.retrace);
   assert.equal(s.lane, 'alpha');
-  assert.ok(Math.abs(s.plan.target / s.entry - (1 + 0.5)) < 1e-9);
+  assert.ok(Math.abs(s.plan.target / s.entry - 2) < 1e-9);
   assert.equal(sent.length, 0);
-  store.recordPrice(s, s.entry * 1.6, nowSec());
+  store.recordPrice(s, s.entry * 2.1, nowSec());
   store.recordPrice(s, s.entry * 0.1, nowSec());
   assert.equal(s.result, 'target', 'whichever came first stands');
   assert.equal(store.scoreboard()[0].hit, 1);
